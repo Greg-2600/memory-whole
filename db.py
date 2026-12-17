@@ -10,7 +10,7 @@ import math
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any  # noqa: F401  # used in type hints
+from typing import Any, Iterator  # noqa: F401  # used in type hints
 
 SCHEMA = """\
 CREATE TABLE IF NOT EXISTS headlines (
@@ -167,6 +167,25 @@ def get_story_headlines(conn: sqlite3.Connection, story_id: int) -> list[sqlite3
            ORDER BY last_seen DESC, source""",
         (story_id,),
     ).fetchall()
+
+
+def iter_story_headlines(
+    conn: sqlite3.Connection, story_id: int
+) -> Iterator[sqlite3.Row]:
+    """Yield story headline metadata lazily without loading summaries.
+
+    Dashboard story pages, silence detection, and framing analysis only need
+    lightweight metadata, so iterating the cursor avoids materializing every
+    row (and its potentially large summary) for stories with many headlines.
+    """
+    cursor = conn.execute(
+        """SELECT id, url, title, source, published_at,
+                  first_seen, last_seen
+           FROM headlines WHERE story_id = ?
+           ORDER BY last_seen DESC, source""",
+        (story_id,),
+    )
+    yield from cursor
 
 
 # ------------------------------------------------------------------

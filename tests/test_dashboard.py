@@ -293,3 +293,49 @@ def test_generate_writes_index_chunks_incrementally(tmp_path, monkeypatch):
         index_path.read_text(encoding="utf-8")
         == "<!doctype html><html><body>streamed</body></html>"
     )
+
+
+def test_story_page_streams_headlines_without_full_fetch(tmp_path, monkeypatch):
+    """Story pages should stream lazy headline rows straight to disk."""
+    conn = _make_conn()
+    _seed_data(conn)
+    story = conn.execute("SELECT * FROM stories ORDER BY id LIMIT 1").fetchone()
+    page_path = tmp_path / f"story_{story['id']}.html"
+    writes = []
+    real_open = Path.open
+
+    class TrackingFile:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+        def write(self, chunk):
+            writes.append(chunk)
+            return self._handle.write(chunk)
+
+    def patched_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        if self == page_path and args and args[0] == "w":
+            return TrackingFile(handle)
+        return handle
+
+    def fail_full_fetch(*args, **kwargs):
+        raise AssertionError("story page should not load all headline rows")
+
+    monkeypatch.setattr(db, "get_story_headlines", fail_full_fetch)
+    monkeypatch.setattr(Path, "open", patched_open)
+
+    dashboard._write_story_page(conn, story, tmp_path, [0] * 30)
+    conn.close()
+
+    # Header, one write per headline row, and footer.
+    assert len(writes) >= 4
+    content = page_path.read_text(encoding="utf-8")
+    assert "3 headlines" in content
+    assert "Big earthquake hits coast" in content

@@ -255,24 +255,12 @@ def _write_story_page(
 ) -> None:
     sid = story["id"]
     title_esc = html_mod.escape(story["representative_title"] or "Story")
-    headlines = db.get_story_headlines(conn, sid)
+    count_row = conn.execute(
+        "SELECT COUNT(*) AS n FROM headlines WHERE story_id = ?", (sid,)
+    ).fetchone()
+    headline_count = int(count_row["n"]) if count_row else 0
     snaps = db.get_story_snapshots(conn, sid, days=60)
     spark_large = _sparkline(spark_data, w=400, h=60, color="#3b82f6")
-
-    items_html = []
-    for h in headlines:
-        h_title = html_mod.escape(h["title"] or "")
-        h_url = html_mod.escape(h["url"] or "#")
-        h_source = html_mod.escape(h["source"] or "")
-        h_date = html_mod.escape(h["last_seen"] or "")
-        src_color = color_for_source(h["source"])
-        items_html.append(
-            f'<div class="hl-row">'
-            f'<span class="hl-badge" style="background:{src_color}">{h_source}</span>'
-            f'<a href="{h_url}" target="_blank" rel="noopener">{h_title}</a>'
-            f'<span class="hl-date">{h_date}</span>'
-            f"</div>"
-        )
 
     snap_html = ""
     if snaps:
@@ -281,7 +269,7 @@ def _write_story_page(
             snap_html += f"<tr><td>{sn['date']}</td><td>{sn['source_count']}</td><td>{sn['headline_count']}</td></tr>"
         snap_html += "</table>"
 
-    page = f"""\
+    header = f"""\
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -298,12 +286,30 @@ def _write_story_page(
   {story['first_seen']} &rarr; {story['last_seen']}
 </div>
 <div style="margin:16px 0">{spark_large}</div>
-<h3>{len(headlines)} headline{"s" if len(headlines) != 1 else ""}</h3>
-<div class="headlines">{"".join(items_html)}</div>
+<h3>{headline_count} headline{"s" if headline_count != 1 else ""}</h3>
+<div class="headlines">"""
+    footer = f"""</div>
 {snap_html}
 </body></html>"""
 
-    (output_dir / f"story_{sid}.html").write_text(page, encoding="utf-8")
+    # Stream each headline row straight to disk so large stories do not
+    # materialize every row's HTML (or the full detail page) in memory.
+    with (output_dir / f"story_{sid}.html").open("w", encoding="utf-8") as handle:
+        handle.write(header)
+        for h in db.iter_story_headlines(conn, sid):
+            h_title = html_mod.escape(h["title"] or "")
+            h_url = html_mod.escape(h["url"] or "#")
+            h_source = html_mod.escape(h["source"] or "")
+            h_date = html_mod.escape(h["last_seen"] or "")
+            src_color = color_for_source(h["source"])
+            handle.write(
+                f'<div class="hl-row">'
+                f'<span class="hl-badge" style="background:{src_color}">{h_source}</span>'
+                f'<a href="{h_url}" target="_blank" rel="noopener">{h_title}</a>'
+                f'<span class="hl-date">{h_date}</span>'
+                f"</div>"
+            )
+        handle.write(footer)
 
 
 def _detail_css() -> str:

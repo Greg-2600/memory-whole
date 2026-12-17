@@ -257,6 +257,66 @@ class TestBackpopulateDaily(unittest.TestCase):
             self.assertIn("- Source: Right Outlet", content)
             self.assertNotIn("- Source: Daily RSS Digest", content)
 
+    def test_backpopulate_daily_keeps_bounded_compact_entries(self) -> None:
+        """Large archive content is summarized per entry instead of retained."""
+        long_content = "<p>" + " ".join(["payload"] * 500) + "</p>"
+        parsed = SimpleNamespace(
+            entries=[
+                {
+                    "title": "From content",
+                    "link": "https://example.com/content",
+                    "content": [{"value": long_content}],
+                    "updated_parsed": dt.datetime(2026, 2, 21, 10, 0, 0).timetuple(),
+                },
+                {
+                    "title": "No date",
+                    "link": "https://example.com/undated",
+                    "summary": "Skipped because it has no publish date.",
+                },
+                {
+                    "title": "From summary",
+                    "link": "https://example.com/summary",
+                    "summary": " ".join(["fallback"] * 100),
+                    "published_parsed": dt.datetime(2026, 2, 21, 9, 0, 0).timetuple(),
+                },
+            ]
+        )
+        config = {
+            "feeds": [{"name": "Outlet", "url": "https://example.com/rss"}],
+            "settings": {},
+        }
+        captured: dict[str, object] = {}
+
+        def fake_markdown(title, source, items, max_sentences, max_words):
+            captured["items"] = items
+            return "# daily"
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with (
+                patch("rss_reader.feedparser.parse", return_value=parsed),
+                patch(
+                    "rss_reader.markdown_for_feed",
+                    side_effect=fake_markdown,
+                ),
+            ):
+                count = backpopulate_daily(
+                    config, Path(tmp_dir), None, max_sentences=2, max_words=2
+                )
+
+        self.assertEqual(count, 1)
+        items = captured["items"]
+        self.assertIsInstance(items, list)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], "From content")
+        self.assertEqual(items[0]["summary"], "payload payload...")
+        self.assertEqual(items[1]["title"], "From summary")
+        self.assertEqual(items[1]["summary"], "fallback fallback...")
+        for item in items:
+            self.assertNotIn("content", item)
+            self.assertEqual(item["_feed_name"], "Outlet")
+            self.assertIn("published_parsed", item)
+            self.assertEqual(len(item["summary"].split()), 2)
+
 
 class TestImportMarkdown(unittest.TestCase):
     """Tests for --import-markdown source attribution behavior."""

@@ -19,7 +19,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 # New pipeline modules
 import feedparser
@@ -1005,6 +1005,81 @@ def write_review_ui(clusters: list[dict[str, Any]], output_dir: Path) -> None:
     (output_dir / "review.html").write_text("\n".join(html_lines), encoding="utf-8")
 
 
+def _parse_markdown_section(lines: list[str]) -> dict[str, Any]:
+    """Parse one `## Title` markdown section into an entry dict."""
+    title = lines[0].strip() if lines else "Untitled"
+    published = None
+    source = None
+    link = None
+    body_lines: list[str] = []
+    for ln in lines[1:]:
+        m = re.match(r"- Published:\s*(.+)", ln)
+        if m:
+            dt_str = m.group(1).strip()
+            try:
+                dt_obj = dt.datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S UTC")
+                published = (
+                    dt_obj.year,
+                    dt_obj.month,
+                    dt_obj.day,
+                    dt_obj.hour,
+                    dt_obj.minute,
+                    dt_obj.second,
+                    0,
+                    0,
+                    0,
+                )
+            except ValueError:
+                published = None
+            continue
+        m = re.match(r"- Source:\s*(.+)", ln)
+        if m:
+            source = m.group(1).strip()
+            continue
+        m = re.match(r"- Link:\s*(.+)", ln)
+        if m:
+            link = m.group(1).strip()
+            continue
+        body_lines.append(ln)
+
+    summary = "\n".join(body_lines).strip()
+    entry: dict[str, Any] = {"title": title, "summary": summary}
+    if link:
+        entry["link"] = link
+    if source:
+        entry["_feed_name"] = source
+    if published:
+        entry["published_parsed"] = tuple(published)
+    return entry
+
+
+def _iter_markdown_file_entries(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield entries from a single markdown digest without loading it whole."""
+    section: list[str] | None = None
+    with path.open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.rstrip("\n")
+            if line.startswith("## "):
+                if section is not None:
+                    yield _parse_markdown_section(section)
+                section = [line[3:].strip()]
+            elif section is not None:
+                section.append(line)
+    if section is not None:
+        yield _parse_markdown_section(section)
+
+
+def iter_entries_from_markdown(output_dir: Path) -> Iterator[dict[str, Any]]:
+    """Lazily yield entries from Markdown digest files in *output_dir*.
+
+    Files are read one at a time and entries are yielded section by section so
+    `--import-markdown` can upsert each entry without retaining the entire
+    archive (including every summary) in memory.
+    """
+    for md in sorted(output_dir.glob("*.md")):
+        yield from _iter_markdown_file_entries(md)
+
+
 def load_entries_from_markdown(output_dir: Path) -> list[dict[str, Any]]:
     """Scan `output_dir` for Markdown digest files and parse entries.
 
@@ -1012,59 +1087,7 @@ def load_entries_from_markdown(output_dir: Path) -> list[dict[str, Any]]:
     `- Published: 2026-..` `- Source:` and `- Link:` followed by summary.
     Returns a list of dicts compatible with other processing functions.
     """
-    entries: list[dict[str, Any]] = []
-    md_files = sorted(output_dir.glob("*.md"))
-    for md in md_files:
-        text = md.read_text(encoding="utf-8")
-        sections = re.split(r"\n## \s*", text)
-        # first section is header
-        for sec in sections[1:]:
-            lines = sec.splitlines()
-            title = lines[0].strip() if lines else "Untitled"
-            published = None
-            source = None
-            link = None
-            body_lines: list[str] = []
-            for ln in lines[1:]:
-                m = re.match(r"- Published:\s*(.+)", ln)
-                if m:
-                    dt_str = m.group(1).strip()
-                    try:
-                        dt_obj = dt.datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S UTC")
-                        published = (
-                            dt_obj.year,
-                            dt_obj.month,
-                            dt_obj.day,
-                            dt_obj.hour,
-                            dt_obj.minute,
-                            dt_obj.second,
-                            0,
-                            0,
-                            0,
-                        )
-                    except ValueError:
-                        published = None
-                    continue
-                m = re.match(r"- Source:\s*(.+)", ln)
-                if m:
-                    source = m.group(1).strip()
-                    continue
-                m = re.match(r"- Link:\s*(.+)", ln)
-                if m:
-                    link = m.group(1).strip()
-                    continue
-                body_lines.append(ln)
-
-            summary = "\n".join(body_lines).strip()
-            entry: dict[str, Any] = {"title": title, "summary": summary}
-            if link:
-                entry["link"] = link
-            if source:
-                entry["_feed_name"] = source
-            if published:
-                entry["published_parsed"] = tuple(published)
-            entries.append(entry)
-    return entries
+    return list(iter_entries_from_markdown(output_dir))
 
 
 def main() -> None:  # pylint: disable=too-many-locals
@@ -1128,11 +1151,10 @@ def main() -> None:  # pylint: disable=too-many-locals
 
     # --import-markdown: load existing .md digests into the database
     if getattr(args, "import_markdown", False):
-        entries = load_entries_from_markdown(output_dir)
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         imported = 0
         skipped_legacy = 0
-        for e in entries:
+        for e in iter_entries_from_markdown(output_dir):
             link = first_non_empty(e.get("link"), "")
             if not link:
                 continue

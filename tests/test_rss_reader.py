@@ -90,6 +90,23 @@ feeds:
             self.assertEqual(settings["merged_filename"], "daily-news-{date}.md")
             self.assertEqual(settings["daily_title"], "Daily RSS Digest - {date}")
             self.assertFalse(settings["write_individual_feeds"])
+            self.assertTrue(settings["embeddings"])
+
+    def test_load_config_reads_embeddings_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            config_path.write_text(
+                """
+feeds:
+  - name: Example
+    url: https://example.com/rss
+settings:
+  embeddings: false
+""".strip() + "\n",
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+            self.assertFalse(config["settings"]["embeddings"])
 
     def test_load_config_requires_nonempty_feeds(self) -> None:
         """load_config raises when `feeds` is missing or empty."""

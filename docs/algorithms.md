@@ -48,6 +48,11 @@ Headline texts are vectorized using one of two methods:
 - `sentence-transformers` embeddings if the package is installed and available (imported lazily only when embeddings are computed).
 - Otherwise, TF-IDF with n-grams up to bigrams.
 
+Embeddings can be explicitly disabled with `settings.embeddings: false` in
+`feeds.yaml` or `MW_USE_EMBEDDINGS=0` (also `MW_CLUSTER_MODEL=""`). When
+disabled, clustering skips the embedding loader entirely, never imports
+`sentence_transformers` or `torch`, and uses the TF-IDF path.
+
 The implementation uses `_vectorize_texts`:
 
 - `TfidfVectorizer(max_features=5000, ngram_range=(1, 2), stop_words="english")`

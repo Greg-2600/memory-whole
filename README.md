@@ -218,7 +218,15 @@ settings:
   write_individual_feeds: false
   summary_max_sentences: 6
   summary_max_words: 300
+  # use sentence-transformers embeddings when installed; false forces TF-IDF
+  embeddings: true
 ```
+
+Set `settings.embeddings: false` (or `MW_USE_EMBEDDINGS=0`) to skip
+`sentence-transformers` embeddings and run clustering on the TF-IDF path.
+With embeddings off, `sentence_transformers` and `torch` are never imported,
+keeping the pipeline usable on low-memory hosts such as a 1 GB VM. The default
+is `true`, so embeddings are still used when the optional package is installed.
 
 ### Silence Detection
 
@@ -395,7 +403,7 @@ python -m pytest -q
 
 - **Python 3.10+**
 - **Runtime:** `feedparser`, `PyYAML`, `vaderSentiment`
-- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker)
+- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker); optional `sentence-transformers` for semantic embeddings (disabled by `settings.embeddings: false` or `MW_USE_EMBEDDINGS=0`)
 - **Docker** (optional, recommended for production)
 
 ## Troubleshooting

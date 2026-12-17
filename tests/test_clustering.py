@@ -11,6 +11,7 @@ import clustering
 
 class TestHybridClustering(unittest.TestCase):
     """Verify hybrid clustering groups headlines correctly."""
+
     def test_semantic_vectors_group_related_headlines(self) -> None:
         entries = [
             {

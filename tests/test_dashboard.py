@@ -197,7 +197,7 @@ class TestDashboardGenerate(unittest.TestCase):
 
             content = (outdir / "index.html").read_text(encoding="utf-8")
             self.assertIn('id="multiOnly" checked', content)
-            self.assertIn('applyFilters();', content)
+            self.assertIn("applyFilters();", content)
 
         conn.close()
 

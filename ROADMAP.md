@@ -1,0 +1,66 @@
+# Memory Whole Roadmap — December 2026
+
+This roadmap records the verified state of Memory Whole as of December 16, 2026 and the highest-value, lowest-risk work ahead. Sizes mean: **S** = one small pull request, **M** = one focused pull request across a module and its tests, **L** = more than one pull request.
+
+## Current state
+
+**Project.** Memory Whole is a self-hosted news-intelligence tool. It fetches headlines from 27 RSS sources across the political spectrum, stores them in SQLite, clusters them into stories, tracks story rise/persistence/disappearance, detects silence gaps and framing divergence, and generates a static dashboard plus optional alerts and a daily digest.
+
+**Modules.**
+
+- `rss_reader.py` — CLI entry point and pipeline orchestration, plus legacy `--backpopulate`, `--import-markdown`, and markdown-based commands.
+- `fetcher.py` — RSS feed validation, fetching with retries, and stale-item quarantine.
+- `db.py` — SQLite schema, headline/story queries, daily snapshots, and artifact-source filtering.
+- `clustering.py` — hybrid lexical/semantic story clustering (RapidFuzz, TF-IDF, optional sentence-transformer embeddings, HDBSCAN/DBSCAN, opt-in Faiss).
+- `tracker.py` — story lifecycle tracking and merge/split handling.
+- `dashboard.py` — static HTML dashboard generation (7 tabs).
+- `silence.py` — left/right silence-gap detection.
+- `framing.py` — VADER-based sentiment divergence between sides.
+- `alerts.py` — disappearance alerts via ntfy and webhook.
+- `digest.py` — daily digest via ntfy, email, and text file.
+- `utils.py` — shared helpers (feeds, colors, leans, slugs, summaries).
+- `scripts/` — container, cron, and run helpers; `docs/algorithms.md` documents clustering and story state.
+
+**Feeds.** `feeds.yaml` contains 27 feeds, matching the README. The GitHub repository description and `pyproject.toml` description still say 36 sources.
+
+**Tests and linters.** The suite has 139 pytest tests and passes locally; `ruff check .` passes. `black --check .` fails on 5 files: `fetcher.py`, `dashboard.py`, `tests/test_db.py`, `tests/test_dashboard.py`, and `tests/test_clustering.py`.
+
+**CI.** `.github/workflows/ci.yml` defines a Python 3.11/3.12/3.13 matrix running black, ruff, and pytest, but the workflow has only `workflow_dispatch` since commit `a3f4b0f` ("Disable GitHub Actions CI automatic triggers"). Pull requests therefore receive no checks.
+
+**Docker.** The Dockerfile uses `python:3.15-slim` (bumped from `3.11-slim` by Dependabot PR #6 on November 16). The image currently does not build: `hdbscan 0.8.44` publishes wheels only up to cp314, so pip attempts to compile it and fails because `gcc` is not installed. A build with `python:3.13-slim` succeeds. When built, the image is about 6.4 GB because `sentence-transformers` pulls the default `torch` wheel with CUDA libraries (`nvidia-*` packages about 3.0 GB, `triton` about 1.0 GB). The entrypoint serves `output/` with `python -m http.server` on port 4747, starts a cron job that runs the pipeline every 2 hours, and runs `--backpopulate` on first start when `output/` is empty. The embedding model is pre-downloaded at build time.
+
+**Runtime memory.** Importing `rss_reader` imports `clustering`, which eagerly imports `sentence_transformers`, loading `torch`. A pipeline run peaks around 1.1–1.2 GB RSS; with `sentence_transformers` blocked, the same run peaked around 190 MB.
+
+**Source attribution.** Merged daily markdown files write entries as `- Source: Daily RSS Digest - DATE`, because `markdown_for_feed` falls back to the digest title passed as `feed_name` instead of each item's `_feed_name`. `load_entries_from_markdown` reads that line into `_feed_name`, and `--import-markdown` converts `Daily RSS Digest` pseudo-sources to `"Unknown"` rather than recovering the outlet. Source-facing queries in `db.py` exclude digest-titled legacy rows, so the real publisher is lost for those headlines.
+
+**Config and docs hygiene.** `feeds.yaml` is tracked in git even though `.gitignore` lists it; it enables alerts and digest with configured ntfy topics. The README development section lists `pylint` and `bandit`, which are not in `requirements-dev.txt`.
+
+## Done recently
+
+- **November 2026 — Docker base bump (#6, `9eb6797`).** Dependabot moved the image from `python:3.11-slim` to `python:3.15-slim`, introducing the current build failure.
+- **November 2026 — Alerts, digest, and attribution cleanup (`b0747ae`).** Enabled alerts/digest, scrubbed digest pseudo-sources from source-facing queries, and pre-baked embedding weights into the Docker image.
+- **November 2026 — Stale pipeline fixes (`2ccb4b4`).** Removed `faiss-cpu` because its wheels can SIGILL on non-AVX2 CPUs, expanded to 27 verified feeds, added fetch retries, and quarantined stale items.
+- **November 2026 — Test and dependency maintenance.** Fixed time-bombed and environment-dependent ranking/clustering tests (`3d240ae`), enabled Dependabot version and security updates (`be79fc6`), and bumped `actions/setup-python` (#4) and `actions/checkout` (#5).
+- **June 2026 — Clustering and docs.** Tightened story clustering with persistence caps and fallback handling (`e8131be`, `f8d0df4`) and added `docs/algorithms.md` (`0a6174f`).
+- **June 2026 — Pipeline and container fixes.** Disabled automatic CI triggers (`a3f4b0f`), removed the default per-feed item cap (`76a22dd`), tuned the multi-source dashboard and cron cadence (`f9f1384`), and merged container/feed/lint cleanups (#1–#3, including `8d9fbf3` and `cf9238a`).
+
+## Now
+
+1. **Restore the Docker build — S.** Pin the Dockerfile base image back to `python:3.13-slim`, matching the CI test matrix; the 3.13 build has been verified to succeed.
+2. **Run CI on pull requests — S.** Add `pull_request` (and `push` for `main`) triggers to `.github/workflows/ci.yml` so black, ruff, and pytest gate every change.
+3. **Make black clean — S.** Run `black` on the five unformatted files (`fetcher.py`, `dashboard.py`, and three test files). Formatting only; no behavior change.
+4. **Untrack `feeds.yaml` — S.** Remove it from git tracking with `git rm --cached` so the local config stays ignored, and clear the committed ntfy topics; keep `feeds.example.yaml` as the tracked template (alerts/digest disabled, empty topics).
+5. **Fix markdown source attribution — M.** Make `markdown_for_feed`/`backpopulate_daily` emit the real outlet from `_feed_name` (or the feed name) in merged digest entries, and define `--import-markdown` behavior so legacy digest-titled entries do not silently become `"Unknown"`. Add regression tests in `tests/test_rss_reader.py` and `tests/test_from_markdown.py`.
+
+## Next
+
+1. **Lazy-load `sentence_transformers` — M.** Move the import in `clustering.py` behind the code path that actually uses embeddings, so importing `rss_reader` and non-embedding fallback runs avoid loading `torch` (measured peak around 1.1–1.2 GB RSS versus around 190 MB blocked). Add a test that import/pipeline paths work without the package.
+2. **Use CPU-only PyTorch in the image — M.** Adjust requirement/install constraints so Docker installs the CPU `torch` wheel instead of CUDA `nvidia-*` and `triton` libraries, cutting the image far below 6.4 GB; verify the build and embedding model warm-up still work.
+3. **Add a Docker build check to CI — M.** After the base-image fix, add a container build and healthcheck smoke test so the image build cannot regress silently, plus tests covering entrypoint first-run/backpopulate behavior.
+4. **Align docs, metadata, and dev tooling — S.** Change the GitHub repository description and `pyproject.toml` description from 36 to 27 sources, and either add `pylint`/`bandit` to `requirements-dev.txt` or remove them from the README development commands.
+
+## Later
+
+1. **Split optional embedding dependencies — M.** Put `sentence-transformers` (and the embedding stack) in an optional extra so core installs stay lightweight and the fallback path is the default deployment footprint.
+2. **Recover legacy attributed data — M.** Provide a documented path to re-import or repair historical headlines currently stored with `"Unknown"` or filtered digest-title sources where per-feed markdown is still available.
+3. **Break up the largest modules — L.** Refactor `rss_reader.py` (1322 lines) and `dashboard.py` (1563 lines) into smaller modules with characterization tests, after the higher-priority correctness and CI work lands.

@@ -19,6 +19,13 @@ updates:
       day: monday
       time: "04:00"
     open-pull-requests-limit: 5
+    ignore:
+      # Keep the base pinned to 3.13 until hdbscan / dependencies publish
+      # wheels for newer Python images.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     reviewers:
       - Greg-2600
     labels:

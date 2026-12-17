@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import logging
 import os
 import re
 from dataclasses import dataclass, replace
@@ -29,6 +30,8 @@ from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import normalize
 
 from utils import first_non_empty, item_datetime, strip_html
+
+logger = logging.getLogger(__name__)
 
 try:
     from rapidfuzz import fuzz as rapidfuzz_fuzz
@@ -313,7 +316,11 @@ def _load_sentence_transformer(model_name: str) -> Any | None:
     # fallback never pulls in sentence_transformers and torch.
     try:
         from sentence_transformers import SentenceTransformer
-    except ImportError:  # pragma: no cover - optional dependency
+    except ImportError:
+        logger.warning(
+            "sentence-transformers is not installed; "
+            "falling back to TF-IDF clustering"
+        )
         return None
     try:
         return SentenceTransformer(model_name)

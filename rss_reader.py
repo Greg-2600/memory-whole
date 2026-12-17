@@ -260,10 +260,47 @@ def write_markdown(path: Path, content: str) -> None:
     path.write_text(content.strip() + "\n", encoding="utf-8")
 
 
+def _compact_markdown_entry(
+    entry: dict[str, Any],
+    feed_name: str,
+    max_sentences: int,
+    max_words: int,
+) -> dict[str, Any]:
+    """Reduce a feedparser entry to the fields markdown rendering needs.
+
+    The bounded summary replaces the full entry (which can carry large raw
+    article content), so backpopulation does not retain every archive item
+    in memory while collecting daily files.
+    """
+    content_value = ""
+    content_items = entry.get("content")
+    if isinstance(content_items, list) and content_items:
+        first_content = content_items[0]
+        if isinstance(first_content, dict):
+            content_value = first_non_empty(first_content.get("value"), "")
+    raw_text = first_non_empty(
+        content_value,
+        entry.get("summary"),
+        entry.get("description"),
+        "",
+    )
+    summary = summarize_text(raw_text, max_sentences=max_sentences, max_words=max_words)
+    compact: dict[str, Any] = {
+        "title": entry.get("title"),
+        "link": first_non_empty(entry.get("link"), ""),
+        "summary": summary,
+        "_feed_name": feed_name,
+    }
+    published = entry.get("published_parsed") or entry.get("updated_parsed")
+    if published:
+        compact["published_parsed"] = published
+    return compact
+
+
 def backpopulate_daily(
     config: dict[str, Any],
     output_dir: Path,
-    max_items: int,
+    max_items: int | None,
     max_sentences: int,
     max_words: int,
 ) -> int:
@@ -271,7 +308,7 @@ def backpopulate_daily(
 
     Returns the number of daily files written.
     """
-    all_entries: list[dict[str, Any]] = []
+    entries_by_date: dict[str, list[dict[str, Any]]] = {}
 
     for feed_cfg in config["feeds"]:
         name = str(feed_cfg.get("name", "Unnamed Feed"))
@@ -285,19 +322,14 @@ def backpopulate_daily(
             parsed = feedparser.parse(url, request_headers={"User-Agent": ua})
         else:
             parsed = feedparser.parse(url)
-        for item in list(parsed.entries[:max_items]):
-            item_copy = dict(item)
-            item_copy["_feed_name"] = name
-            item_copy["_feed_url"] = url
-            all_entries.append(item_copy)
-
-    entries_by_date: dict[str, list[dict[str, Any]]] = {}
-    for item in all_entries:
-        dt_item = item_datetime(item)
-        if dt_item is None:
-            continue
-        day = dt_item.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
-        entries_by_date.setdefault(day, []).append(item)
+        for item in parsed.entries[:max_items]:
+            dt_item = item_datetime(item)
+            if dt_item is None:
+                continue
+            day = dt_item.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
+            entries_by_date.setdefault(day, []).append(
+                _compact_markdown_entry(item, name, max_sentences, max_words)
+            )
 
     for day, items in entries_by_date.items():
         items.sort(

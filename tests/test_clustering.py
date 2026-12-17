@@ -1,6 +1,10 @@
 """Tests for the clustering pipeline."""
 
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +15,7 @@ import clustering
 
 class TestHybridClustering(unittest.TestCase):
     """Verify hybrid clustering groups headlines correctly."""
+
     def test_semantic_vectors_group_related_headlines(self) -> None:
         entries = [
             {
@@ -163,6 +168,95 @@ class TestHybridClustering(unittest.TestCase):
             groups = clustering.cluster_entries(entries)
 
         self.assertEqual(groups, [[0, 1], [2]])
+
+
+class TestLazyEmbeddingImport(unittest.TestCase):
+    """Verify heavy embedding imports happen only when embeddings are computed."""
+
+    def test_importing_rss_reader_and_clustering_does_not_load_torch(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        code = (
+            "import sys\n"
+            "import clustering\n"
+            "import rss_reader\n"
+            "bad = [name for name in ('sentence_transformers', 'torch') "
+            "if name in sys.modules]\n"
+            "assert not bad, bad\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=project_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_clustering_falls_back_without_sentence_transformers(self) -> None:
+        entries = [
+            {
+                "title": "Massive earthquake hits California coast",
+                "summary": "",
+                "_feed_name": "A",
+            },
+            {
+                "title": "Massive earthquake hits California coast",
+                "summary": "",
+                "_feed_name": "B",
+            },
+            {
+                "title": "Stock market rallies on tech earnings",
+                "summary": "",
+                "_feed_name": "C",
+            },
+        ]
+        clustering._load_sentence_transformer.cache_clear()
+        try:
+            with mock.patch.dict(sys.modules, {"sentence_transformers": None}):
+                vectors, mode = clustering._vectorize_texts(
+                    [entry["title"] for entry in entries],
+                    clustering.ClusterSettings(),
+                )
+                with (
+                    mock.patch.object(clustering, "_HAS_FAISS", False),
+                    mock.patch.object(clustering, "_HAS_HDBSCAN", False),
+                    mock.patch.object(clustering, "_HAS_RAPIDFUZZ", False),
+                ):
+                    groups = clustering.cluster_entries(entries)
+        finally:
+            clustering._load_sentence_transformer.cache_clear()
+
+        self.assertEqual(mode, "tfidf")
+        self.assertEqual(vectors.shape[0], len(entries))
+        self.assertEqual(groups, [[0, 1], [2]])
+
+    def test_lazy_import_uses_sentence_transformer_when_available(self) -> None:
+        calls: list[object] = []
+
+        class DummyModel:
+            def __init__(self, model_name: str):
+                calls.append(model_name)
+
+            def encode(self, texts, show_progress_bar, normalize_embeddings):
+                return [[1.0, 0.0] for _ in texts]
+
+        fake_module = SimpleNamespace(SentenceTransformer=DummyModel)
+        clustering._load_sentence_transformer.cache_clear()
+        try:
+            with (
+                mock.patch.dict(sys.modules, {"sentence_transformers": fake_module}),
+                mock.patch.dict(os.environ, {"MW_CLUSTER_MODEL": "dummy-model"}),
+            ):
+                vectors, mode = clustering._vectorize_texts(
+                    ["first headline", "second headline"],
+                    clustering.ClusterSettings(),
+                )
+        finally:
+            clustering._load_sentence_transformer.cache_clear()
+
+        self.assertEqual(calls, ["dummy-model"])
+        self.assertEqual(mode, "embeddings")
+        self.assertEqual(vectors.shape, (2, 2))
 
 
 if __name__ == "__main__":

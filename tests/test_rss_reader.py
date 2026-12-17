@@ -5,6 +5,7 @@ import io
 import sys
 import tempfile
 import unittest
+import weakref
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -316,6 +317,42 @@ class TestBackpopulateDaily(unittest.TestCase):
             self.assertEqual(item["_feed_name"], "Outlet")
             self.assertIn("published_parsed", item)
             self.assertEqual(len(item["summary"].split()), 2)
+
+    def test_backpopulate_releases_parsed_feed_before_next_fetch(self) -> None:
+        refs: list[weakref.ReferenceType] = []
+        alive_before_next: list[bool] = []
+        parsed_date = dt.datetime(2026, 2, 20, 10, 0, 0).timetuple()
+
+        class ParsedFeed:
+            entries = [
+                {
+                    "title": "Story",
+                    "link": "https://example.com/1",
+                    "summary": "Summary.",
+                    "published_parsed": parsed_date,
+                }
+            ]
+
+        def fake_parse(url, **_kwargs):
+            if refs:
+                alive_before_next.append(refs[-1]() is not None)
+            parsed = ParsedFeed()
+            refs.append(weakref.ref(parsed))
+            return parsed
+
+        config = {
+            "feeds": [
+                {"name": f"Feed {i}", "url": f"https://example.com/rss{i}"}
+                for i in range(3)
+            ],
+            "settings": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("rss_reader.feedparser.parse", side_effect=fake_parse):
+                count = backpopulate_daily(config, Path(tmp_dir), None, 2, 80)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(alive_before_next, [False, False])
 
 
 class TestImportMarkdown(unittest.TestCase):

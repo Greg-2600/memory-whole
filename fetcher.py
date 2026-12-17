@@ -209,6 +209,8 @@ def fetch_all_feeds(
 
         t0 = time.monotonic()
         fh = FeedHealth(name=name, url=url, ok=False)
+        parsed: Any = None
+        entry: Any = None
         try:
             parsed = _parse_with_retries(
                 url, ua, max_attempts=max_attempts, backoff_base=backoff_base
@@ -291,6 +293,10 @@ def fetch_all_feeds(
         finally:
             fh.fetch_time_ms = int((time.monotonic() - t0) * 1000)
             health.append(fh)
+            # Release this feed's parsed archive and last entry before the
+            # next feed is downloaded so large feeds do not overlap in memory.
+            parsed = None
+            entry = None
 
     conn.commit()
     return count, health

@@ -354,6 +354,72 @@ class TestBackpopulateDaily(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(alive_before_next, [False, False])
 
+    def test_backpopulate_daily_stages_and_sorts_entries_per_date(self) -> None:
+        """Each date is rendered from only its own staged entries, newest first."""
+        entries_by_url = {
+            "https://first.example/rss": [
+                {
+                    "title": "Late Story",
+                    "link": "https://first.example/late",
+                    "summary": "Late summary.",
+                    "published_parsed": dt.datetime(2026, 2, 20, 12, 0, 0).timetuple(),
+                },
+                {
+                    "title": "Early Story",
+                    "link": "https://first.example/early",
+                    "summary": "Early summary.",
+                    "published_parsed": dt.datetime(2026, 2, 20, 9, 0, 0).timetuple(),
+                },
+            ],
+            "https://second.example/rss": [
+                {
+                    "title": "Middle Story",
+                    "link": "https://second.example/middle",
+                    "summary": "Middle summary.",
+                    "published_parsed": dt.datetime(2026, 2, 20, 11, 0, 0).timetuple(),
+                },
+                {
+                    "title": "Next Day Story",
+                    "link": "https://second.example/next",
+                    "summary": "Next day summary.",
+                    "published_parsed": dt.datetime(2026, 2, 21, 8, 0, 0).timetuple(),
+                },
+            ],
+        }
+        config = {
+            "feeds": [
+                {"name": "First", "url": "https://first.example/rss"},
+                {"name": "Second", "url": "https://second.example/rss"},
+            ],
+            "settings": {},
+        }
+        rendered: dict[str, list[str]] = {}
+
+        def fake_markdown(title, source, items, max_sentences, max_words):
+            day = title.rsplit(" ", 1)[-1]
+            rendered[day] = [item["title"] for item in items]
+            return "# daily"
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with (
+                patch(
+                    "rss_reader.feedparser.parse",
+                    side_effect=lambda url, **_kwargs: SimpleNamespace(
+                        entries=entries_by_url[url]
+                    ),
+                ),
+                patch("rss_reader.markdown_for_feed", side_effect=fake_markdown),
+            ):
+                count = backpopulate_daily(
+                    config, Path(tmp_dir), None, max_sentences=2, max_words=50
+                )
+
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            rendered["2026-02-20"], ["Late Story", "Middle Story", "Early Story"]
+        )
+        self.assertEqual(rendered["2026-02-21"], ["Next Day Story"])
+
 
 class TestImportMarkdown(unittest.TestCase):
     """Tests for --import-markdown source attribution behavior."""

@@ -2,10 +2,12 @@ import datetime as dt
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from rss_reader import (
     TfidfVectorizer,
     detect_important_clusters,
+    iter_entries_from_markdown,
     load_entries_from_markdown,
     markdown_for_feed,
     write_calendar_html,
@@ -59,6 +61,51 @@ Existing summary.
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["_feed_name"], "Example Source")
         self.assertEqual(entries[0]["title"], "Existing Story")
+
+
+class TestMarkdownStreaming(unittest.TestCase):
+    """Tests for lazily streaming markdown digest entries."""
+
+    def test_iter_entries_yields_one_file_at_a_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out = Path(tmp_dir)
+            for day, title, source in (
+                ("2026-02-18", "First Story", "Outlet A"),
+                ("2026-02-19", "Second Story", "Outlet B"),
+            ):
+                (out / f"daily-news-{day}.md").write_text(
+                    f"""# Daily RSS Digest - {day}
+
+## {title}
+
+- Published: {day} 12:00:00 UTC
+- Source: {source}
+- Link: https://example.com/{day}
+
+Summary for {title}.
+""",
+                    encoding="utf-8",
+                )
+
+            opened: list[str] = []
+            real_open = Path.open
+
+            def tracking_open(path_self: Path, *args, **kwargs):
+                opened.append(path_self.name)
+                return real_open(path_self, *args, **kwargs)
+
+            with patch.object(Path, "open", tracking_open):
+                entries = iter_entries_from_markdown(out)
+                first = next(entries)
+                # Only the first file should have been read at this point.
+                self.assertEqual(opened, ["daily-news-2026-02-18.md"])
+                remaining = list(entries)
+
+            self.assertEqual(first["title"], "First Story")
+            self.assertEqual(first["_feed_name"], "Outlet A")
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["title"], "Second Story")
+            self.assertEqual(remaining[0]["_feed_name"], "Outlet B")
 
 
 @unittest.skipIf(TfidfVectorizer is None, "scikit-learn not installed")

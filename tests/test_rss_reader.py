@@ -365,6 +365,12 @@ class TestImportMarkdown(unittest.TestCase):
             ]
             with (
                 patch.object(sys, "argv", argv),
+                patch(
+                    "rss_reader.load_entries_from_markdown",
+                    side_effect=AssertionError(
+                        "--import-markdown should stream entries lazily"
+                    ),
+                ),
                 patch("rss_reader.tracker.track_stories", return_value=[]),
                 patch("rss_reader.dashboard.generate"),
                 redirect_stdout(stdout),

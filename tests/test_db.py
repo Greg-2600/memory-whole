@@ -152,6 +152,50 @@ class TestHeadlines(unittest.TestCase):
         conn.close()
 
 
+class TestIterStoryHeadlines(unittest.TestCase):
+    """Lazy story-headline iteration skips unused summaries."""
+
+    def test_iter_story_headlines_metadata_only_and_ordered(self) -> None:
+        conn = _make_conn()
+        sid = db.create_story(
+            conn,
+            slug="story",
+            title="Story",
+            first_seen="2026-03-27",
+            last_seen="2026-03-28",
+        )
+        for i, (source, last_seen) in enumerate(
+            [("B", "2026-03-27"), ("A", "2026-03-28"), ("A", "2026-03-27")]
+        ):
+            db.upsert_headline(
+                conn,
+                url=f"http://example.com/{i}",
+                title=f"Headline {i}",
+                source=source,
+                published_at=last_seen,
+                first_seen=last_seen,
+                last_seen=last_seen,
+                summary="x" * 2000,
+            )
+            hid = conn.execute(
+                "SELECT id FROM headlines WHERE url = ?",
+                (f"http://example.com/{i}",),
+            ).fetchone()["id"]
+            db.assign_headline_to_story(conn, hid, sid)
+        conn.commit()
+
+        rows = list(db.iter_story_headlines(conn, sid))
+        self.assertEqual(
+            [r["title"] for r in rows], ["Headline 1", "Headline 2", "Headline 0"]
+        )
+        self.assertNotIn("summary", rows[0].keys())
+        self.assertEqual(
+            [r["id"] for r in rows],
+            [r["id"] for r in db.get_story_headlines(conn, sid)],
+        )
+        conn.close()
+
+
 class TestStories(unittest.TestCase):
     """Tests for story CRUD and lifecycle."""
 

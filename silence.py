@@ -57,14 +57,13 @@ def detect_silence(
 
     for story in stories:
         sid = story["id"]
-        headlines = db.get_story_headlines(conn, sid)
 
         left: list[str] = []
         right: list[str] = []
         center: list[str] = []
 
         seen_sources: set[str] = set()
-        for h in headlines:
+        for h in db.iter_story_headlines(conn, sid):
             src = h["source"]
             if src in seen_sources:
                 continue

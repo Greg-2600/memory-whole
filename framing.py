@@ -74,7 +74,6 @@ def analyze_framing(
 
     for story in stories:
         sid = story["id"]
-        headlines = db.get_story_headlines(conn, sid)
 
         left_scores: list[float] = []
         right_scores: list[float] = []
@@ -82,7 +81,7 @@ def analyze_framing(
         left_hl: list[tuple[str, str, float]] = []
         right_hl: list[tuple[str, str, float]] = []
 
-        for hl in headlines:
+        for hl in db.iter_story_headlines(conn, sid):
             title = hl["title"] or ""
             source = hl["source"] or ""
             if not title:

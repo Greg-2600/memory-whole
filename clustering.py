@@ -16,7 +16,7 @@ import importlib
 import importlib.util
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any, Mapping, Sequence
@@ -82,6 +82,7 @@ class ClusterSettings:
     semantic_lexical_threshold: float = 30.0
     neighbor_k: int = 6
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    use_embeddings: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,11 +99,15 @@ def cluster_headlines(
     headlines: Sequence[Mapping[str, Any]],
     min_cluster_size: int = 2,
     settings: ClusterSettings | None = None,
+    use_embeddings: Any | None = None,
 ) -> list[list[int]]:
     """Cluster SQLite headline rows by similarity and return index groups."""
     records = [_record_from_headline(row) for row in headlines]
     return _cluster_records(
-        records, min_cluster_size=min_cluster_size, settings=settings
+        records,
+        min_cluster_size=min_cluster_size,
+        settings=settings,
+        use_embeddings=use_embeddings,
     )
 
 
@@ -110,11 +115,15 @@ def cluster_entries(
     entries: Sequence[Mapping[str, Any]],
     min_cluster_size: int = 2,
     settings: ClusterSettings | None = None,
+    use_embeddings: Any | None = None,
 ) -> list[list[int]]:
     """Cluster feed entry dictionaries and return index groups."""
     records = [_record_from_entry(entry) for entry in entries]
     return _cluster_records(
-        records, min_cluster_size=min_cluster_size, settings=settings
+        records,
+        min_cluster_size=min_cluster_size,
+        settings=settings,
+        use_embeddings=use_embeddings,
     )
 
 
@@ -186,11 +195,17 @@ def _cluster_records(
     records: Sequence[_ClusterRecord],
     min_cluster_size: int = 2,
     settings: ClusterSettings | None = None,
+    use_embeddings: Any | None = None,
 ) -> list[list[int]]:
     if not records:
         return []
 
     cfg = settings or ClusterSettings(min_cluster_size=min_cluster_size)
+    if use_embeddings is not None:
+        cfg = replace(
+            cfg,
+            use_embeddings=_parse_bool(use_embeddings, default=cfg.use_embeddings),
+        )
     texts = [record.text for record in records]
     vectors, vector_mode = _vectorize_texts(texts, cfg)
 
@@ -204,11 +219,42 @@ def _cluster_records(
     return clusters
 
 
+def _parse_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on", "enable", "enabled"}:
+        return True
+    if text in {"0", "false", "no", "off", "disable", "disabled", ""}:
+        return False
+    return default
+
+
+def _embeddings_enabled(settings: ClusterSettings) -> bool:
+    env_value = os.getenv("MW_USE_EMBEDDINGS")
+    if env_value is not None and env_value.strip():
+        enabled = _parse_bool(env_value, default=settings.use_embeddings)
+    else:
+        enabled = _parse_bool(settings.use_embeddings, default=True)
+    if not enabled:
+        return False
+    model_name = os.getenv("MW_CLUSTER_MODEL", settings.embedding_model).strip()
+    return bool(model_name)
+
+
 def _vectorize_texts(
     texts: Sequence[str],
     settings: ClusterSettings,
 ) -> tuple[np.ndarray, str]:
-    dense_embeddings = _sentence_transformer_embeddings(texts, settings)
+    dense_embeddings = (
+        _sentence_transformer_embeddings(texts, settings)
+        if _embeddings_enabled(settings)
+        else None
+    )
     if dense_embeddings is not None:
         dense_embeddings = np.asarray(dense_embeddings, dtype=np.float32)
         if dense_embeddings.ndim == 1:

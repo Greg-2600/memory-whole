@@ -50,6 +50,7 @@ class StoryEvent:
 def track_stories(
     conn: sqlite3.Connection,
     cluster_days: int = 14,
+    use_embeddings: Any | None = None,
 ) -> list[StoryEvent]:
     """Main tracking routine: cluster → match → refresh → snapshot.
 
@@ -72,7 +73,7 @@ def track_stories(
         conn.commit()
         return events
 
-    clusters = _cluster_headlines(headlines)
+    clusters = _cluster_headlines(headlines, use_embeddings=use_embeddings)
 
     for cluster_items in clusters:
         hids = [h["id"] for h in cluster_items]
@@ -161,6 +162,7 @@ def track_stories(
 
 def _cluster_headlines(
     headlines: list[Any],
+    use_embeddings: Any | None = None,
 ) -> list[list[Any]]:
     """Cluster headlines by text similarity.
 
@@ -169,7 +171,9 @@ def _cluster_headlines(
     so every headline ends up in a story.
     """
     if _hybrid_cluster_headlines is not None:
-        groups = _hybrid_cluster_headlines(headlines, min_cluster_size=2)
+        groups = _hybrid_cluster_headlines(
+            headlines, min_cluster_size=2, use_embeddings=use_embeddings
+        )
         return [[headlines[i] for i in group] for group in groups]
 
     if not _HAS_SKLEARN:

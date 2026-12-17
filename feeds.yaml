@@ -135,6 +135,11 @@ settings:
   summary_max_sentences: 6
   summary_max_words: 300
 
+  # use sentence-transformers embeddings for semantic clustering when installed
+  # set false to force TF-IDF clustering without loading sentence_transformers
+  # or torch (MW_USE_EMBEDDINGS=0 also disables it)
+  embeddings: true
+
 # Silence detection: find stories covered by one side but not the other
 silence:
   enabled: true

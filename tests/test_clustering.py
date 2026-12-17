@@ -258,6 +258,88 @@ class TestLazyEmbeddingImport(unittest.TestCase):
         self.assertEqual(mode, "embeddings")
         self.assertEqual(vectors.shape, (2, 2))
 
+    def test_embeddings_off_never_imports_heavy_dependencies(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        template = """
+import sys
+
+class BlockHeavyImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "sentence_transformers" or fullname.startswith(
+            "sentence_transformers."
+        ):
+            raise AssertionError("unexpected import: " + fullname)
+        if fullname == "torch" or fullname.startswith("torch."):
+            raise AssertionError("unexpected import: " + fullname)
+        return None
+
+sys.meta_path.insert(0, BlockHeavyImports())
+
+import clustering
+import rss_reader
+
+entries = [
+    {{
+        "title": "Massive earthquake hits California coast",
+        "summary": "",
+        "_feed_name": "A",
+    }},
+    {{
+        "title": "Massive earthquake hits California coast",
+        "summary": "",
+        "_feed_name": "B",
+    }},
+    {{
+        "title": "Stock market rallies on tech earnings",
+        "summary": "",
+        "_feed_name": "C",
+    }},
+]
+
+groups = clustering.cluster_entries(entries{arg})
+vectors, mode = clustering._vectorize_texts(
+    [entry["title"] for entry in entries],
+    {settings},
+)
+clusters = rss_reader.detect_important_clusters(entries{arg})
+assert mode == "tfidf", mode
+assert groups, groups
+assert clusters, clusters
+assert vectors.shape[0] == len(entries)
+assert "sentence_transformers" not in sys.modules
+assert "torch" not in sys.modules
+"""
+        cases = [
+            (
+                "env",
+                {"MW_USE_EMBEDDINGS": "0"},
+                "",
+                "clustering.ClusterSettings()",
+            ),
+            (
+                "config",
+                {},
+                ", use_embeddings=False",
+                "clustering.ClusterSettings(use_embeddings=False)",
+            ),
+        ]
+        for label, env_overrides, arg, settings in cases:
+            with self.subTest(switch=label):
+                env = os.environ.copy()
+                env.pop("MW_USE_EMBEDDINGS", None)
+                env.pop("MW_CLUSTER_MODEL", None)
+                env.update(env_overrides)
+                code = template.format(arg=arg, settings=settings)
+                result = subprocess.run(
+                    [sys.executable, "-c", code],
+                    cwd=project_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

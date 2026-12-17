@@ -173,6 +173,7 @@ def load_config(path: Path) -> dict[str, Any]:
     data["settings"].setdefault("write_individual_feeds", False)
     data["settings"].setdefault("summary_max_sentences", 6)
     data["settings"].setdefault("summary_max_words", 300)
+    data["settings"].setdefault("embeddings", True)
     # Allow feeds to be fetched with a configurable User-Agent (helps bypass simple bot blocks)
     data["settings"].setdefault("user_agent", DEFAULT_USER_AGENT)
     return data
@@ -319,7 +320,9 @@ def backpopulate_daily(
 
 
 def detect_important_clusters(
-    entries: list[dict[str, Any]], min_cluster_size: int = 2
+    entries: list[dict[str, Any]],
+    min_cluster_size: int = 2,
+    use_embeddings: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Cluster similar items across sources and produce scored story groups.
 
@@ -364,7 +367,11 @@ def detect_important_clusters(
     if not any(d.strip() for d in docs):
         return []
 
-    groups = _cluster_entries(entries, min_cluster_size=min_cluster_size)
+    groups = _cluster_entries(
+        entries,
+        min_cluster_size=min_cluster_size,
+        use_embeddings=use_embeddings,
+    )
 
     results: list[dict[str, Any]] = []
     for lbl, idxs in enumerate(groups):
@@ -1128,7 +1135,9 @@ def main() -> None:  # pylint: disable=too-many-locals
                 "pseudo-sources (real outlet unavailable)"
             )
         # Track after import — use wide window to capture all historical data
-        story_events = tracker.track_stories(conn, cluster_days=365)
+        story_events = tracker.track_stories(
+            conn, cluster_days=365, use_embeddings=settings.get("embeddings")
+        )
         if story_events:
             print(f"  {len(story_events)} story merge/split event(s) detected")
         # Backfill snapshots from historical headline dates (not just today)
@@ -1218,7 +1227,9 @@ def main() -> None:  # pylint: disable=too-many-locals
 
     if not getattr(args, "fetch_only", False):
         print("Tracking stories...")
-        story_events = tracker.track_stories(conn)
+        story_events = tracker.track_stories(
+            conn, use_embeddings=settings.get("embeddings")
+        )
         print(f"  {db_mod.story_count(conn)} stories in database")
         if story_events:
             print(f"  {len(story_events)} story merge/split event(s):")
@@ -1315,7 +1326,9 @@ def _legacy_detect_from_markdown(
     daily_title = daily_title_template.format(date=today)
 
     detection_entries = load_entries_from_markdown(output_dir)
-    clusters = detect_important_clusters(detection_entries)
+    clusters = detect_important_clusters(
+        detection_entries, use_embeddings=settings.get("embeddings")
+    )
     if getattr(args, "show_only_multi", False):
         clusters = [c for c in clusters if len(c.get("sources", [])) > 1]
 

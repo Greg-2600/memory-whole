@@ -170,6 +170,73 @@ class TestHybridClustering(unittest.TestCase):
         self.assertEqual(groups, [[0, 1], [2]])
 
 
+class TestNearestNeighborBatching(unittest.TestCase):
+    """Verify nearest-neighbor search is batched and streamed."""
+
+    def test_nearest_neighbors_are_queried_in_chunks_lazily(self) -> None:
+        query_sizes: list[int] = []
+
+        class DummyNeighbors:
+            def __init__(self, n_neighbors: int, metric: str):
+                self.n_neighbors = n_neighbors
+                self.metric = metric
+
+            def fit(self, matrix: np.ndarray) -> "DummyNeighbors":
+                self.matrix = matrix
+                return self
+
+            def kneighbors(self, query: np.ndarray):
+                query_sizes.append(len(query))
+                indices = np.tile(
+                    np.arange(self.n_neighbors, dtype=int), (len(query), 1)
+                )
+                return np.zeros(indices.shape, dtype=np.float32), indices
+
+        vectors = np.eye(5, dtype=np.float32)
+        with (
+            mock.patch.object(clustering, "_HAS_FAISS", False),
+            mock.patch.object(clustering, "_NEAREST_NEIGHBOR_QUERY_CHUNK", 2),
+            mock.patch.object(clustering, "NearestNeighbors", DummyNeighbors),
+        ):
+            pairs_iter = clustering._nearest_neighbor_pairs(vectors, neighbor_k=2)
+            self.assertEqual(query_sizes, [])
+            pairs = list(pairs_iter)
+
+        self.assertEqual(query_sizes, [2, 2, 1])
+        expected = []
+        for row in range(5):
+            for col in range(3):
+                if col != row:
+                    expected.append((row, col, 1.0))
+        self.assertEqual(pairs, expected)
+
+    def test_chunked_search_includes_neighbors_across_chunks(self) -> None:
+        raw = np.asarray(
+            [
+                [1.0, 0.0, 0.0],
+                [0.99, 0.14, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.99, 0.14],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float32,
+        )
+        vectors = raw / np.linalg.norm(raw, axis=1, keepdims=True)
+        with (
+            mock.patch.object(clustering, "_HAS_FAISS", False),
+            mock.patch.object(clustering, "_NEAREST_NEIGHBOR_QUERY_CHUNK", 2),
+        ):
+            pairs = list(clustering._nearest_neighbor_pairs(vectors, neighbor_k=2))
+
+        self.assertEqual(len(pairs), 10)
+        lookup = {(left, right): score for left, right, score in pairs}
+        self.assertIn((0, 1), lookup)
+        self.assertIn((1, 0), lookup)
+        self.assertIn((2, 3), lookup)
+        self.assertIn((3, 2), lookup)
+        self.assertGreater(lookup[(0, 1)], 0.9)
+
+
 class TestLazyEmbeddingImport(unittest.TestCase):
     """Verify heavy embedding imports happen only when embeddings are computed."""
 

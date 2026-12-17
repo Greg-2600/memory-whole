@@ -19,7 +19,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 # New pipeline modules
 import feedparser
@@ -31,6 +31,7 @@ import db as db_mod
 import digest
 import fetcher
 import tracker
+from clustering import MAX_CLUSTERING_TEXT_CHARS
 from clustering import cluster_entries as _cluster_entries
 from utils import (
     DEFAULT_USER_AGENT,
@@ -38,6 +39,7 @@ from utils import (
     first_non_empty,
     item_datetime,
     slugify,
+    strip_html,
     summarize_text,
 )
 
@@ -357,26 +359,22 @@ def backpopulate_daily(
 
 
 def detect_important_clusters(
-    entries: list[dict[str, Any]],
+    entries: Iterable[dict[str, Any]],
     min_cluster_size: int = 2,
     use_embeddings: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Cluster similar items across sources and produce scored story groups.
 
+    Accepts any iterable so callers can stream large markdown archives. Each
+    entry is reduced to the bounded fields clustering and scoring need while
+    iterating, so full article bodies are not retained across the archive.
     Uses TF-IDF + optional SVD for dimensionality reduction and DBSCAN to
     cluster similar documents. Returned cluster dicts contain a
     representative title, score, start/end dates and member items.
     """
-    if not entries:
-        return []
-
-    if _tfidf_vectorizer_cls is None or _dbscan_cls is None:
-        raise RuntimeError(
-            "scikit-learn is required for detect-important (install scikit-learn, numpy)"
-        )
-
-    docs: list[str] = []
     meta: list[dict[str, Any]] = []
+    compact_entries: list[dict[str, Any]] = []
+    has_text = False
 
     for e in entries:
         title = first_non_empty(e.get("title", ""))
@@ -388,24 +386,42 @@ def detect_important_clusters(
         raw_text = first_non_empty(
             content_value, e.get("summary"), e.get("description"), ""
         )
-        text = (title + " ") + raw_text
+        if title.strip() or raw_text.strip():
+            has_text = True
         dt_item = item_datetime(e)
         day = dt_item.date() if dt_item else None
-        docs.append(text)
+        feed = e.get("_feed_name") or e.get("_feed_url") or ""
+        link = first_non_empty(e.get("link", ""))
         meta.append(
             {
                 "date": day,
-                "feed": e.get("_feed_name") or e.get("_feed_url") or "",
-                "link": first_non_empty(e.get("link", "")),
+                "feed": feed,
+                "link": link,
                 "title": title,
             }
         )
+        # Strip and bound the body now; clustering bounds the combined
+        # title + body to the same character budget, so this preserves the
+        # exact clustering text without keeping full summaries in memory.
+        bounded_summary = strip_html(raw_text)[:MAX_CLUSTERING_TEXT_CHARS]
+        compact_entries.append(
+            {
+                "title": title,
+                "summary": bounded_summary,
+                "_feed_name": feed,
+                "link": link,
+            }
+        )
 
-    if not any(d.strip() for d in docs):
+    if not meta or not has_text:
         return []
+    if _tfidf_vectorizer_cls is None or _dbscan_cls is None:
+        raise RuntimeError(
+            "scikit-learn is required for detect-important (install scikit-learn, numpy)"
+        )
 
     groups = _cluster_entries(
-        entries,
+        compact_entries,
         min_cluster_size=min_cluster_size,
         use_embeddings=use_embeddings,
     )
@@ -1384,7 +1400,7 @@ def _legacy_detect_from_markdown(
     daily_title_template = str(settings.get("daily_title", "Daily RSS Digest - {date}"))
     daily_title = daily_title_template.format(date=today)
 
-    detection_entries = load_entries_from_markdown(output_dir)
+    detection_entries = iter_entries_from_markdown(output_dir)
     clusters = detect_important_clusters(
         detection_entries, use_embeddings=settings.get("embeddings")
     )

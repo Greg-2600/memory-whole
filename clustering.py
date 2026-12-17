@@ -84,7 +84,8 @@ _NEAREST_NEIGHBOR_QUERY_CHUNK = 256
 # vocabulary and sparse matrix. The title plus the first ~600 characters carry
 # enough lexical signal for story clustering while keeping that transient
 # memory bounded.
-_MAX_CLUSTERING_TEXT_CHARS = 600
+MAX_CLUSTERING_TEXT_CHARS = 600
+_MAX_CLUSTERING_TEXT_CHARS = MAX_CLUSTERING_TEXT_CHARS
 
 
 @dataclass(frozen=True)

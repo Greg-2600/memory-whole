@@ -163,7 +163,8 @@ def _parse_with_retries(
                 url,
                 attempt,
                 max_attempts,
-                last_exc or getattr(parsed, "get", lambda *a: "?")("bozo_exception", "?"),
+                last_exc
+                or getattr(parsed, "get", lambda *a: "?")("bozo_exception", "?"),
                 delay,
             )
             if delay > 0:
@@ -187,7 +188,9 @@ def fetch_all_feeds(
     ua = settings.get("user_agent", DEFAULT_USER_AGENT)
     max_sentences = int(settings.get("summary_max_sentences", 6))
     max_words = int(settings.get("summary_max_words", 300))
-    max_attempts = max(1, int(settings.get("fetch_max_attempts", DEFAULT_FETCH_MAX_ATTEMPTS)))
+    max_attempts = max(
+        1, int(settings.get("fetch_max_attempts", DEFAULT_FETCH_MAX_ATTEMPTS))
+    )
     backoff_base = max(
         0.0, float(settings.get("fetch_backoff_seconds", DEFAULT_FETCH_BACKOFF_SECONDS))
     )

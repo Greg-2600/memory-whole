@@ -378,8 +378,6 @@ python -m black .
 
 # Lint + static analysis
 python -m ruff check .
-python -m pylint $(find . -name '*.py' -not -path './.venv/*' -not -path './tests/*')
-python -m bandit -r . --exclude ./.venv,./tests -ll
 
 # Test (139 tests)
 python -m pytest tests/ -v
@@ -390,8 +388,6 @@ For a full pre-push verification pass:
 ```bash
 python -m black --check .
 python -m ruff check .
-python -m pylint $(find . -name '*.py' -not -path './.venv/*' -not -path './tests/*')
-python -m bandit -r . --exclude ./.venv,./tests -ll
 python -m pytest -q
 ```
 

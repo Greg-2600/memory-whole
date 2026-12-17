@@ -57,7 +57,7 @@ This roadmap records the verified state of Memory Whole as of December 16, 2026 
 1. **Lazy-load `sentence_transformers` — M — done.** Moved the import in `clustering.py` behind the code path that actually uses embeddings, so importing `rss_reader` and non-embedding fallback runs avoid loading `torch` (measured peak around 1.1–1.2 GB RSS versus around 190 MB blocked). Added tests that importing `rss_reader`/`clustering` does not load `sentence_transformers` or `torch`, and that clustering falls back to TF-IDF without the package.
 2. **Use CPU-only PyTorch in the image — M.** Adjust requirement/install constraints so Docker installs the CPU `torch` wheel instead of CUDA `nvidia-*` and `triton` libraries, cutting the image far below 6.4 GB; verify the build and embedding model warm-up still work.
 3. **Add a Docker build check to CI — M.** After the base-image fix, add a container build and healthcheck smoke test so the image build cannot regress silently, plus tests covering entrypoint first-run/backpopulate behavior.
-4. **Align docs, metadata, and dev tooling — S.** Change the GitHub repository description and `pyproject.toml` description from 36 to 27 sources, and either add `pylint`/`bandit` to `requirements-dev.txt` or remove them from the README development commands.
+4. **Align docs, metadata, and dev tooling — S — done.** Updated `pyproject.toml` description and README development commands from 36 sources to 27 sources and removed unused `pylint` and `bandit` commands from development docs to match ruff-based linting.
 
 ## Later
 

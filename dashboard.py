@@ -1096,9 +1096,11 @@ def _render_feed_health(health: list) -> str:
         f'<span class="health-stat fail">{fail_ct} Failed</span>' if fail_ct else "",
         f'<span class="health-stat">{total_items} items</span>',
         f'<span class="health-stat">avg {avg_ms}ms</span>',
-        f'<span class="health-stat fail">{total_stale} stale quarantined</span>'
-        if total_stale
-        else "",
+        (
+            f'<span class="health-stat fail">{total_stale} stale quarantined</span>'
+            if total_stale
+            else ""
+        ),
         "</div>",
         '<table class="health-tbl"><thead><tr>',
         "<th>Status</th><th>Feed</th><th>Items</th><th>Stale</th><th>Time</th><th>Error</th>",

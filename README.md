@@ -292,6 +292,12 @@ The digest is always written to `output/digest-YYYY-MM-DD.txt` regardless of del
 
 The named volume `mw_output` persists the SQLite database and all generated data across container rebuilds.
 
+The Docker image uses `python:3.13-slim` and is **torch free by default**: it installs only `requirements.txt`, skips the embedding model download, and sets `MW_USE_EMBEDDINGS=0` so clustering uses TF-IDF. To build an image with CPU-only PyTorch and `sentence-transformers` embeddings, pass `--build-arg WITH_EMBEDDINGS=1` (the image then installs `requirements-embeddings.txt`, pre-downloads `all-MiniLM-L6-v2`, and sets `MW_USE_EMBEDDINGS=1`).
+
+```bash
+docker build --build-arg WITH_EMBEDDINGS=1 -t memory_whole:embeddings .
+```
+
 The Compose service also pins public DNS resolvers (`1.1.1.1` and `8.8.8.8`) during builds and runtime. That avoids intermittent feed lookup and package resolution failures on hosts with unreliable default Docker DNS.
 
 ### Force regeneration
@@ -403,7 +409,7 @@ python -m pytest -q
 
 - **Python 3.10+**
 - **Runtime:** `feedparser`, `PyYAML`, `vaderSentiment`
-- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker); optional `sentence-transformers` for semantic embeddings (disabled by `settings.embeddings: false` or `MW_USE_EMBEDDINGS=0`)
+- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker); optional `sentence-transformers` (`requirements-embeddings.txt`) for semantic embeddings (disabled by `settings.embeddings: false` or `MW_USE_EMBEDDINGS=0`; the Docker image defaults to off and enables it with `WITH_EMBEDDINGS=1`)
 - **Docker** (optional, recommended for production)
 
 ## Troubleshooting

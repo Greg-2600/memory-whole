@@ -331,7 +331,10 @@ class TestLazyEmbeddingImport(unittest.TestCase):
         ]
         clustering._load_sentence_transformer.cache_clear()
         try:
-            with mock.patch.dict(sys.modules, {"sentence_transformers": None}):
+            with (
+                mock.patch.dict(sys.modules, {"sentence_transformers": None}),
+                self.assertLogs("clustering", level="WARNING") as logs,
+            ):
                 vectors, mode = clustering._vectorize_texts(
                     [entry["title"] for entry in entries],
                     clustering.ClusterSettings(),
@@ -346,6 +349,10 @@ class TestLazyEmbeddingImport(unittest.TestCase):
             clustering._load_sentence_transformer.cache_clear()
 
         self.assertEqual(mode, "tfidf")
+        self.assertTrue(
+            any("sentence-transformers" in line for line in logs.output),
+            logs.output,
+        )
         self.assertEqual(vectors.shape[0], len(entries))
         self.assertEqual(groups, [[0, 1], [2]])
 

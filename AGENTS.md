@@ -85,8 +85,12 @@ tests that require live network access or downloads.
   it from tracking or assume it is user-local.
 - The GitHub description/pyproject mention "36 sources", but `feeds.yaml` and the
   README list **27**; treat 27 as the current count.
-- `Dockerfile` uses `python:3.15-slim` while CI tests Python 3.11–3.13; check the
-  project metadata (`requires-python = ">=3.10"`).
+- `Dockerfile` is pinned to `python:3.13-slim` (matching CI) because `hdbscan`
+  lacks cp315 wheels. Embeddings are off by default (`MW_USE_EMBEDDINGS=0`,
+  torch-free image); build with `--build-arg WITH_EMBEDDINGS=1` to install CPU
+  PyTorch plus `requirements-embeddings.txt` and warm the model cache.
+  `sentence-transformers` lives in `requirements-embeddings.txt`, not
+  `requirements.txt`.
 - CI in `.github/workflows/ci.yml` currently runs only on `workflow_dispatch`;
   do not assume every push is tested.
 - `faiss` is deliberately not imported unless `MW_USE_FAISS=1` (truthy values),

@@ -322,6 +322,7 @@ def backpopulate_daily(
             parsed = feedparser.parse(url, request_headers={"User-Agent": ua})
         else:
             parsed = feedparser.parse(url)
+        item = None
         for item in parsed.entries[:max_items]:
             dt_item = item_datetime(item)
             if dt_item is None:
@@ -330,6 +331,10 @@ def backpopulate_daily(
             entries_by_date.setdefault(day, []).append(
                 _compact_markdown_entry(item, name, max_sentences, max_words)
             )
+        # Drop the parsed archive before fetching the next feed so two large
+        # feed payloads are not retained in memory at once.
+        parsed = None
+        item = None
 
     for day, items in entries_by_date.items():
         items.sort(

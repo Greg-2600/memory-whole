@@ -3,6 +3,7 @@
 import datetime as dt
 import sqlite3
 import unittest
+import weakref
 from unittest.mock import MagicMock, patch
 
 import db
@@ -235,6 +236,45 @@ class TestFetchAllFeeds(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(health[0].stale_items, 0)
         conn.close()
+
+    @patch("fetcher.feedparser.parse")
+    def test_releases_parsed_feed_before_fetching_next(
+        self, mock_parse: MagicMock
+    ) -> None:
+        refs: list[weakref.ReferenceType] = []
+        alive_before_next: list[bool] = []
+
+        class ParsedFeed:
+            bozo = False
+            status = 200
+            entries: list = []
+
+            def get(self, key, default=None):
+                return getattr(self, key, default)
+
+        def fake_parse(url, **_kwargs):
+            if refs:
+                alive_before_next.append(refs[-1]() is not None)
+            parsed = ParsedFeed()
+            refs.append(weakref.ref(parsed))
+            return parsed
+
+        mock_parse.side_effect = fake_parse
+        conn = _make_conn()
+        config = {
+            "feeds": [
+                {"name": f"Feed {i}", "url": f"http://example.com/rss{i}"}
+                for i in range(3)
+            ],
+            "settings": {},
+        }
+
+        count, health = fetcher.fetch_all_feeds(conn, config, max_items=10)
+        conn.close()
+
+        self.assertEqual(count, 0)
+        self.assertEqual(len(health), 3)
+        self.assertEqual(alive_before_next, [False, False])
 
     @patch("fetcher.feedparser.parse")
     def test_feed_health_records_timing(self, mock_parse: MagicMock) -> None:

@@ -243,3 +243,53 @@ class TestDashboardGenerate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_generate_writes_index_chunks_incrementally(tmp_path, monkeypatch):
+    """Dashboard HTML chunks should be written as they are produced."""
+    conn = _make_conn()
+    _seed_data(conn)
+    index_path = tmp_path / "index.html"
+    writes = []
+    real_open = Path.open
+
+    class TrackingFile:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+        def write(self, chunk):
+            writes.append(chunk)
+            return self._handle.write(chunk)
+
+    def patched_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        if self == index_path and args and args[0] == "w":
+            return TrackingFile(handle)
+        return handle
+
+    observed = []
+
+    def fake_chunks(*args, **kwargs):
+        yield "<!doctype html><html><body>"
+        observed.append(list(writes))
+        yield "streamed</body></html>"
+
+    monkeypatch.setattr(dashboard, "_iter_page_chunks", fake_chunks)
+    monkeypatch.setattr(Path, "open", patched_open)
+
+    dashboard.generate(conn, tmp_path)
+    conn.close()
+
+    assert observed == [["<!doctype html><html><body>"]]
+    assert writes == ["<!doctype html><html><body>", "streamed</body></html>"]
+    assert (
+        index_path.read_text(encoding="utf-8")
+        == "<!doctype html><html><body>streamed</body></html>"
+    )

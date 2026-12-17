@@ -14,6 +14,7 @@ import html as html_mod
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Iterator
 
 import db
 from framing import analyze_framing
@@ -110,25 +111,28 @@ def generate(
         else:
             velocity_map[s["id"]] = "steady"
 
-    # Write main dashboard
-    page = _render_page(
-        now_str,
-        today,
-        top,
-        disappeared,
-        all_stories,
-        sparklines,
-        all_sources,
-        source_matrix,
-        matrix_stories,
-        window_days,
-        silence_gaps,
-        story_sources,
-        framing_divergences,
-        feed_health=feed_health or [],
-        velocity_map=velocity_map,
-    )
-    (output_dir / "index.html").write_text(page, encoding="utf-8")
+    # Write main dashboard incrementally so a large index (for example many
+    # framing divergences or disappeared stories) is not materialized as one
+    # multi-megabyte Python string in memory.
+    with (output_dir / "index.html").open("w", encoding="utf-8") as handle:
+        for chunk in _iter_page_chunks(
+            now_str,
+            today,
+            top,
+            disappeared,
+            all_stories,
+            sparklines,
+            all_sources,
+            source_matrix,
+            matrix_stories,
+            window_days,
+            silence_gaps,
+            story_sources,
+            framing_divergences,
+            feed_health=feed_health or [],
+            velocity_map=velocity_map,
+        ):
+            handle.write(chunk)
 
     # Keep calendar.html as alias for backward compat (Docker healthcheck)
     redirect = (
@@ -544,7 +548,7 @@ def _velocity_badge(velocity: str) -> str:
 # ------------------------------------------------------------------
 
 
-def _render_page(
+def _iter_page_chunks(
     now_str: str,
     today: date,
     top: list[sqlite3.Row],
@@ -560,26 +564,18 @@ def _render_page(
     framing_divergences: list | None = None,
     feed_health: list | None = None,
     velocity_map: dict[int, str] | None = None,
-) -> str:
+) -> Iterator[str]:
+    """Yield the main dashboard HTML in bounded chunks.
+
+    Large sections (disappeared cards, silence cards, framing cards) are
+    yielded one card at a time so callers can stream the page directly to disk
+    instead of building the whole document in memory.
+    """
     src_map = story_sources or {}
     vel = velocity_map or {}
 
     # Top Stories: tiered layout (hero, grid, compact)
     top_section = _render_top_stories(top, sparklines, src_map, velocity_map=vel)
-
-    # Disappeared cards
-    dis_cards = (
-        "\n".join(
-            _story_card(
-                s,
-                sparklines.get(s["id"], []),
-                ghost=True,
-                velocity=vel.get(s["id"], ""),
-            )
-            for s in disappeared
-        )
-        or '<p class="empty">No disappeared stories detected yet.</p>'
-    )
 
     # Timeline heatmap
     heatmap = _render_heatmap(all_stories, sparklines, today, window_days)
@@ -587,11 +583,6 @@ def _render_page(
     # Source matrix
     matrix = _render_source_matrix(all_sources, source_matrix, matrix_stories)
 
-    # Silence gaps
-    silence_html = _render_silence_gaps(silence_gaps or [])
-
-    # Framing divergence
-    framing_html = _render_framing(framing_divergences or [])
     framing_ct = len(framing_divergences or [])
 
     # Feed health
@@ -606,7 +597,7 @@ def _render_page(
     gone_ct = sum(1 for s in all_stories if s["status"] in ("fading", "gone"))
     silence_ct = len(silence_gaps or [])
 
-    return f"""\
+    yield f"""\
 <!doctype html>
 <html lang="en">
 <head>
@@ -658,19 +649,36 @@ def _render_page(
 <section id="tab-disappeared" class="tab-content">
   <h2>Disappeared</h2>
   <p class="section-desc">Stories that had significant coverage but stopped being reported.</p>
-  <div class="card-list">{dis_cards}</div>
+  <div class="card-list">"""
+    if disappeared:
+        for i, story in enumerate(disappeared):
+            if i:
+                yield "\n"
+            yield _story_card(
+                story,
+                sparklines.get(story["id"], []),
+                ghost=True,
+                velocity=vel.get(story["id"], ""),
+            )
+    else:
+        yield '<p class="empty">No disappeared stories detected yet.</p>'
+    yield """</div>
 </section>
 
 <section id="tab-silence" class="tab-content">
   <h2>Silence Gaps</h2>
   <p class="section-desc">Stories covered by one political side but ignored by the other. The core of what we track.</p>
-  {silence_html}
+  """
+    yield from _iter_silence_chunks(silence_gaps or [])
+    yield """
 </section>
 
 <section id="tab-framing" class="tab-content">
   <h2>Framing</h2>
   <p class="section-desc">Stories where left-leaning and right-leaning outlets frame the same event with different tone. Blue dots = left sources, red dots = right sources, diamonds = group averages.</p>
-  {framing_html}
+  """
+    yield from _iter_framing_chunks(framing_divergences or [])
+    yield f"""
 </section>
 
 <section id="tab-timeline" class="tab-content">
@@ -699,18 +707,62 @@ def _render_page(
 </html>"""
 
 
+def _render_page(
+    now_str: str,
+    today: date,
+    top: list[sqlite3.Row],
+    disappeared: list[sqlite3.Row],
+    all_stories: list[sqlite3.Row],
+    sparklines: dict[int, list[int]],
+    all_sources: list[str],
+    source_matrix: dict[str, dict[int, int]],
+    matrix_stories: list[sqlite3.Row],
+    window_days: int,
+    silence_gaps: list | None = None,
+    story_sources: dict[int, list[str]] | None = None,
+    framing_divergences: list | None = None,
+    feed_health: list | None = None,
+    velocity_map: dict[int, str] | None = None,
+) -> str:
+    """Return the complete main dashboard HTML as a string."""
+    return "".join(
+        _iter_page_chunks(
+            now_str,
+            today,
+            top,
+            disappeared,
+            all_stories,
+            sparklines,
+            all_sources,
+            source_matrix,
+            matrix_stories,
+            window_days,
+            silence_gaps,
+            story_sources,
+            framing_divergences,
+            feed_health=feed_health,
+            velocity_map=velocity_map,
+        )
+    )
+
+
 # ------------------------------------------------------------------
 # Silence gaps
 # ------------------------------------------------------------------
 
 
-def _render_silence_gaps(gaps: list) -> str:
-    """Render silence gap cards showing left/right asymmetry."""
+def _iter_silence_chunks(gaps: list) -> Iterator[str]:
+    """Yield silence gap cards one at a time."""
     if not gaps:
-        return '<p class="empty">No silence gaps detected. This is good — or there isn\'t enough data yet.</p>'
+        yield (
+            '<p class="empty">No silence gaps detected. This is good — '
+            "or there isn't enough data yet.</p>"
+        )
+        return
 
-    lines: list[str] = []
-    for g in gaps:
+    for i, g in enumerate(gaps):
+        if i:
+            yield "\n"
         title_esc = html_mod.escape(g.title or "Story")
         silent = g.silent_side
         if silent == "right":
@@ -730,7 +782,7 @@ def _render_silence_gaps(gaps: list) -> str:
             for s in covering[:8]
         )
 
-        lines.append(f"""\
+        yield f"""\
 <div class="silence-card {badge_class}">
   <div class="silence-top">
     <span class="silence-badge {badge_class}">{badge_text}</span>
@@ -741,9 +793,12 @@ def _render_silence_gaps(gaps: list) -> str:
     {source_pills}
   </div>
   <div class="silence-score">Score: {g.importance_score:.1f}</div>
-</div>""")
+</div>"""
 
-    return "\n".join(lines)
+
+def _render_silence_gaps(gaps: list) -> str:
+    """Render silence gap cards showing left/right asymmetry."""
+    return "".join(_iter_silence_chunks(gaps))
 
 
 # ------------------------------------------------------------------
@@ -902,16 +957,18 @@ def _framing_hl_list(
     return "\n".join(parts) if parts else '<span class="empty">None</span>'
 
 
-def _render_framing(divergences: list) -> str:
-    """Render framing divergence cards with spectrum viz and headlines."""
+def _iter_framing_chunks(divergences: list) -> Iterator[str]:
+    """Yield framing divergence cards one at a time."""
     if not divergences:
-        return (
+        yield (
             '<p class="empty">No framing divergences detected yet — '
             "need stories covered by both sides with different tone.</p>"
         )
+        return
 
-    lines: list[str] = []
     for i, d in enumerate(divergences):
+        if i:
+            yield "\n"
         title_esc = html_mod.escape(d.title)
         div_pct = min(100, d.divergence * 100)
 
@@ -926,7 +983,7 @@ def _render_framing(divergences: list) -> str:
         left_items = _framing_hl_list(d.left_headlines)
         right_items = _framing_hl_list(d.right_headlines)
 
-        lines.append(f"""\
+        yield f"""\
 <div class="framing-card">
   <div class="framing-header">
     <h3><a href="story_{d.story_id}.html">{title_esc}</a></h3>
@@ -951,9 +1008,12 @@ def _render_framing(divergences: list) -> str:
       {right_items}
     </div>
   </div>
-</div>""")
+</div>"""
 
-    return "\n".join(lines)
+
+def _render_framing(divergences: list) -> str:
+    """Render framing divergence cards with spectrum viz and headlines."""
+    return "".join(_iter_framing_chunks(divergences))
 
 
 # ------------------------------------------------------------------

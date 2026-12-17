@@ -1,7 +1,7 @@
 [project]
 name = "memory-whole"
 version = "0.5.0"
-description = "Self-hosted news intelligence — track how stories rise, persist, and vanish across 36 sources."
+description = "Self-hosted news intelligence — track how stories rise, persist, and vanish across 27 sources."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

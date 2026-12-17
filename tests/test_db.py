@@ -555,7 +555,11 @@ class TestArtifactSourceFiltering(unittest.TestCase):
 
     def _seed(self, conn) -> int:
         sid = db.create_story(
-            conn, slug="s", title="Story", first_seen="2026-11-01", last_seen="2026-11-12"
+            conn,
+            slug="s",
+            title="Story",
+            first_seen="2026-11-01",
+            last_seen="2026-11-12",
         )
         for i, source in enumerate(
             ["Real Outlet", "Daily RSS Digest - 2026-05-29", "Unknown"]
@@ -579,9 +583,7 @@ class TestArtifactSourceFiltering(unittest.TestCase):
     def test_matrix_excludes_digest_sources(self) -> None:
         conn = _make_conn()
         self._seed(conn)
-        sources = {
-            r["source"] for r in db.get_source_story_matrix(conn, days=365)
-        }
+        sources = {r["source"] for r in db.get_source_story_matrix(conn, days=365)}
         self.assertIn("Real Outlet", sources)
         self.assertNotIn("Daily RSS Digest - 2026-05-29", sources)
         conn.close()

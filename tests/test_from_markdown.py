@@ -1,3 +1,5 @@
+import datetime as dt
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -5,8 +7,58 @@ from rss_reader import (
     TfidfVectorizer,
     detect_important_clusters,
     load_entries_from_markdown,
+    markdown_for_feed,
     write_calendar_html,
 )
+
+
+class TestMarkdownAttribution(unittest.TestCase):
+    """Tests for loading outlet attribution from markdown digests."""
+
+    def test_roundtrip_merged_entry_preserves_outlet(self) -> None:
+        """A merged entry's configured outlet survives markdown round-trip."""
+        entry = {
+            "title": "Roundtrip Story",
+            "link": "https://example.com/story",
+            "summary": "Story summary.",
+            "published_parsed": dt.datetime(2026, 2, 18, 12, 0, 0).timetuple(),
+            "_feed_name": "Real Outlet",
+        }
+        content = markdown_for_feed(
+            "Daily RSS Digest - 2026-02-18", "multiple", [entry]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out = Path(tmp_dir)
+            (out / "daily-news-2026-02-18.md").write_text(content, encoding="utf-8")
+            entries = load_entries_from_markdown(out)
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["_feed_name"], "Real Outlet")
+        self.assertEqual(entries[0]["link"], "https://example.com/story")
+
+    def test_load_entries_preserves_explicit_source(self) -> None:
+        """Existing single-feed markdown sources continue to load unchanged."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out = Path(tmp_dir)
+            (out / "feed.md").write_text(
+                """# Example Feed
+
+## Existing Story
+
+- Published: 2026-02-18 12:00:00 UTC
+- Source: Example Source
+- Link: https://example.com/existing
+
+Existing summary.
+""",
+                encoding="utf-8",
+            )
+            entries = load_entries_from_markdown(out)
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["_feed_name"], "Example Source")
+        self.assertEqual(entries[0]["title"], "Existing Story")
 
 
 @unittest.skipIf(TfidfVectorizer is None, "scikit-learn not installed")

@@ -1,7 +1,9 @@
 import datetime as dt
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from rss_reader import (
@@ -170,6 +172,73 @@ Fire contained; investigations continue.
         # write a full-range calendar into output
         write_calendar_html(clusters, out, title="Full Calendar", window_days=None)
         self.assertTrue((out / "calendar.html").exists())
+
+    def test_detect_consumes_iterable_and_bounds_retained_summaries(self) -> None:
+        entries = (
+            {
+                "title": f"Story {i} about downtown fire",
+                "summary": " ".join(f"detail{j}" for j in range(1000)),
+                "link": f"https://example.com/{i}",
+                "_feed_name": f"Feed {i}",
+                "published_parsed": (2026, 2, 18, 12, 0, 0, 0, 0, 0),
+            }
+            for i in range(2)
+        )
+        captured: list[dict] = []
+
+        def fake_cluster(items, **kwargs):
+            captured.extend(items)
+            return [[0, 1]]
+
+        with (
+            patch.dict(os.environ, {"MW_USE_EMBEDDINGS": "0"}),
+            patch("rss_reader._cluster_entries", side_effect=fake_cluster),
+        ):
+            clusters = detect_important_clusters(entries, min_cluster_size=2)
+
+        self.assertEqual(len(captured), 2)
+        self.assertTrue(all(len(item["summary"]) <= 600 for item in captured))
+        self.assertEqual(len(clusters), 1)
+        self.assertEqual(clusters[0]["mentions"], 2)
+
+    def test_legacy_detect_from_markdown_streams_archive(self) -> None:
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out = Path(tmp_dir)
+            for day in ("18", "19"):
+                (out / f"daily-news-2026-02-{day}.md").write_text(
+                    f"""# Daily RSS Digest - 2026-02-{day}
+
+## Big Fire in Downtown {day}
+
+- Published: 2026-02-{day} 12:00:00 UTC
+- Source: Feed A
+- Link: https://example.com/{day}
+
+A large fire broke out in downtown area.
+""",
+                    encoding="utf-8",
+                )
+
+            with (
+                patch.dict(os.environ, {"MW_USE_EMBEDDINGS": "0"}),
+                patch(
+                    "rss_reader.load_entries_from_markdown",
+                    side_effect=AssertionError(
+                        "legacy detect should stream markdown entries"
+                    ),
+                ),
+            ):
+                rss_reader._legacy_detect_from_markdown(
+                    {"daily_title": "Daily RSS Digest - {date}", "embeddings": False},
+                    out,
+                    SimpleNamespace(show_only_multi=False),
+                )
+
+            self.assertTrue((out / "calendar.html").exists())
+            self.assertTrue((out / "multi_source_stories.md").exists())
+            self.assertTrue((out / "review.json").exists())
 
 
 if __name__ == "__main__":

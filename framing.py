@@ -8,9 +8,9 @@ same event with significantly different tone.
 
 from __future__ import annotations
 
+import heapq
 import sqlite3
 from dataclasses import dataclass, field
-from statistics import mean
 
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
@@ -18,6 +18,13 @@ import db
 from utils import LEFT_LEANS, RIGHT_LEANS, lean_for_source
 
 _analyzer = SentimentIntensityAnalyzer()
+
+# Dashboard rendering only uses the most extreme sentiment samples per side
+# (at most 8 spectrum dots and 6 headline rows), while the averages and counts
+# cover every headline. Retain a bounded number of low/high extremes per side
+# so a story with thousands of headlines does not keep every parsed headline
+# tuple alive in memory.
+MAX_RETAINED_HEADLINES_PER_SIDE = 16
 
 
 @dataclass
@@ -35,6 +42,56 @@ class FramingDivergence:
         default_factory=list
     )  # (source, title, score)
     right_headlines: list[tuple[str, str, float]] = field(default_factory=list)
+    left_headline_count: int = 0
+    right_headline_count: int = 0
+
+
+class _BoundedHeadlines:
+    """Stream sentiment scores while retaining only low/high extremes."""
+
+    def __init__(self, limit: int = MAX_RETAINED_HEADLINES_PER_SIDE) -> None:
+        self._limit = max(1, limit)
+        self._half = max(1, self._limit // 2)
+        self._low: list[tuple[float, int, str, str]] = []
+        self._high: list[tuple[float, int, str, str]] = []
+        self.count = 0
+        self._total = 0.0
+
+    def add(self, source: str, title: str, score: float) -> None:
+        idx = self.count
+        self.count += 1
+        self._total += score
+
+        # Keep the lowest keys by (score, insertion order) so stable ties
+        # match sorting the full list by score.
+        low_item = (-score, -idx, source, title)
+        if len(self._low) < self._half:
+            heapq.heappush(self._low, low_item)
+        elif low_item > self._low[0]:
+            heapq.heapreplace(self._low, low_item)
+
+        high_item = (score, idx, source, title)
+        if len(self._high) < self._half:
+            heapq.heappush(self._high, high_item)
+        elif high_item > self._high[0]:
+            heapq.heapreplace(self._high, high_item)
+
+    @property
+    def mean(self) -> float:
+        return self._total / self.count if self.count else 0.0
+
+    def headlines(self) -> list[tuple[str, str, float]]:
+        if not self.count:
+            return []
+        selected: dict[int, tuple[float, int, str, str]] = {}
+        for neg_score, neg_idx, source, title in self._low:
+            score = -neg_score
+            idx = -neg_idx
+            selected[idx] = (score, idx, source, title)
+        for score, idx, source, title in self._high:
+            selected[idx] = (score, idx, source, title)
+        ordered = sorted(selected.values(), key=lambda item: (item[0], item[1]))
+        return [(source, title, score) for score, _, source, title in ordered]
 
 
 def analyze_framing(
@@ -75,11 +132,10 @@ def analyze_framing(
     for story in stories:
         sid = story["id"]
 
-        left_scores: list[float] = []
-        right_scores: list[float] = []
-        center_scores: list[float] = []
-        left_hl: list[tuple[str, str, float]] = []
-        right_hl: list[tuple[str, str, float]] = []
+        left = _BoundedHeadlines()
+        right = _BoundedHeadlines()
+        center_count = 0
+        center_total = 0.0
 
         for hl in db.iter_story_headlines(conn, sid):
             title = hl["title"] or ""
@@ -91,21 +147,20 @@ def analyze_framing(
             lean = lean_for_source(source)
 
             if lean in LEFT_LEANS:
-                left_scores.append(compound)
-                left_hl.append((source, title, compound))
+                left.add(source, title, compound)
             elif lean in RIGHT_LEANS:
-                right_scores.append(compound)
-                right_hl.append((source, title, compound))
+                right.add(source, title, compound)
             else:
-                center_scores.append(compound)
+                center_count += 1
+                center_total += compound
 
         # Need headlines from both sides to compare
-        if not left_scores or not right_scores:
+        if not left.count or not right.count:
             continue
 
-        left_avg = mean(left_scores)
-        right_avg = mean(right_scores)
-        center_avg = mean(center_scores) if center_scores else 0.0
+        left_avg = left.mean
+        right_avg = right.mean
+        center_avg = center_total / center_count if center_count else 0.0
         div = abs(left_avg - right_avg)
 
         if div >= min_divergence:
@@ -118,8 +173,10 @@ def analyze_framing(
                     right_sentiment=round(right_avg, 3),
                     center_sentiment=round(center_avg, 3),
                     divergence=round(div, 3),
-                    left_headlines=sorted(left_hl, key=lambda x: x[2]),
-                    right_headlines=sorted(right_hl, key=lambda x: x[2]),
+                    left_headlines=left.headlines(),
+                    right_headlines=right.headlines(),
+                    left_headline_count=left.count,
+                    right_headline_count=right.count,
                 )
             )
 

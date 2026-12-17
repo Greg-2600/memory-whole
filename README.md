@@ -172,7 +172,7 @@ python rss_reader.py --status
 | `--max-items` | Max items fetched per feed |
 | `--fetch-only` | Fetch and store headlines, skip tracking/dashboard |
 | `--dashboard-only` | Regenerate dashboard from existing DB |
-| `--import-markdown` | Import markdown digests into the database |
+| `--import-markdown` | Import markdown digests into the database (reports and skips legacy entries whose source is only the digest title) |
 | `--status` | Print current DB stats and exit |
 
 > **First run:** When the database is empty, the pipeline automatically backpopulates all available historical data from RSS feed archives — typically 2–3 weeks of headlines depending on the feed.

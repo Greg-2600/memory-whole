@@ -223,6 +223,7 @@ def markdown_for_feed(
             raw_text, max_sentences=max_sentences, max_words=max_words
         )
         source = first_non_empty(
+            entry.get("_feed_name"),
             (
                 entry.get("source", {}).get("title")
                 if isinstance(entry.get("source"), dict)
@@ -1091,6 +1092,7 @@ def main() -> None:  # pylint: disable=too-many-locals
         entries = load_entries_from_markdown(output_dir)
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         imported = 0
+        skipped_legacy = 0
         for e in entries:
             link = first_non_empty(e.get("link"), "")
             if not link:
@@ -1098,9 +1100,11 @@ def main() -> None:  # pylint: disable=too-many-locals
             title = first_non_empty(e.get("title"), "Untitled")
             source = first_non_empty(e.get("_feed_name"), "Unknown")
             if source.startswith(db_mod.ARTIFACT_SOURCE_PREFIX):
-                # Legacy digest files sometimes carry the digest title as
-                # the item source — bogus attribution, don't import it.
-                source = "Unknown"
+                # Legacy merged digests wrote the digest title as every item's
+                # source, so the real outlet cannot be recovered. Report and
+                # skip these instead of silently importing them as "Unknown".
+                skipped_legacy += 1
+                continue
             pub_dt = item_datetime(e)
             published_at = pub_dt.strftime("%Y-%m-%d") if pub_dt else None
             first_seen = published_at or today
@@ -1118,6 +1122,11 @@ def main() -> None:  # pylint: disable=too-many-locals
             imported += 1
         conn.commit()
         print(f"Imported {imported} headlines from markdown into {db_path}")
+        if skipped_legacy:
+            print(
+                f"Skipped {skipped_legacy} legacy markdown entries with digest "
+                "pseudo-sources (real outlet unavailable)"
+            )
         # Track after import — use wide window to capture all historical data
         story_events = tracker.track_stories(conn, cluster_days=365)
         if story_events:

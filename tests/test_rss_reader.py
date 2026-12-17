@@ -1,11 +1,17 @@
 """Unit tests for rss_reader helpers and rendering."""
 
 import datetime as dt
+import io
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from rss_reader import (
+    backpopulate_daily,
     load_config,
     markdown_for_feed,
 )
@@ -147,6 +153,158 @@ class TestMarkdown(unittest.TestCase):
         """markdown_for_feed returns a friendly message when no items exist."""
         output = markdown_for_feed("Empty Feed", "https://example.com/rss", [])
         self.assertIn("No items found.", output)
+
+    def test_markdown_for_feed_uses_entry_feed_name(self) -> None:
+        """Merged entries should attribute each headline to its real outlet."""
+        entry = {
+            "title": "Merged Headline",
+            "link": "https://example.com/merged",
+            "summary": "Summary text.",
+            "published_parsed": dt.datetime(2026, 2, 20, 1, 2, 3).timetuple(),
+            "_feed_name": "Real Outlet",
+            "source": {"title": "Wire Source"},
+        }
+
+        output = markdown_for_feed("Daily RSS Digest - 2026-02-20", "multiple", [entry])
+
+        self.assertIn("- Source: Real Outlet", output)
+        self.assertNotIn("- Source: Daily RSS Digest", output)
+
+    def test_markdown_for_feed_falls_back_to_feed_name(self) -> None:
+        """Entries without outlet metadata still use the supplied feed name."""
+        entry = {
+            "title": "Unattributed Headline",
+            "link": "https://example.com/plain",
+            "summary": "Summary text.",
+            "published_parsed": dt.datetime(2026, 2, 20, 1, 2, 3).timetuple(),
+        }
+
+        output = markdown_for_feed("Fallback Feed", "https://example.com/rss", [entry])
+
+        self.assertIn("- Source: Fallback Feed", output)
+
+
+class TestBackpopulateDaily(unittest.TestCase):
+    """Tests for merged daily markdown backpopulation."""
+
+    def test_backpopulate_daily_writes_real_outlets(self) -> None:
+        """Each merged digest entry should keep its configured feed name."""
+        parsed_by_url = {
+            "https://left.example/rss": SimpleNamespace(
+                entries=[
+                    {
+                        "title": "Left Story",
+                        "link": "https://left.example/1",
+                        "summary": "Left summary.",
+                        "published_parsed": dt.datetime(
+                            2026, 2, 20, 10, 0, 0
+                        ).timetuple(),
+                    }
+                ]
+            ),
+            "https://right.example/rss": SimpleNamespace(
+                entries=[
+                    {
+                        "title": "Right Story",
+                        "link": "https://right.example/1",
+                        "summary": "Right summary.",
+                        "published_parsed": dt.datetime(
+                            2026, 2, 20, 11, 0, 0
+                        ).timetuple(),
+                    }
+                ]
+            ),
+        }
+        config = {
+            "feeds": [
+                {"name": "Left Outlet", "url": "https://left.example/rss"},
+                {"name": "Right Outlet", "url": "https://right.example/rss"},
+            ],
+            "settings": {},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch(
+                "rss_reader.feedparser.parse",
+                side_effect=lambda url, **_kwargs: parsed_by_url[url],
+            ):
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 1)
+            content = (output_dir / "daily-news-2026-02-20.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("# Daily RSS Digest - 2026-02-20", content)
+            self.assertIn("- Source: Left Outlet", content)
+            self.assertIn("- Source: Right Outlet", content)
+            self.assertNotIn("- Source: Daily RSS Digest", content)
+
+
+class TestImportMarkdown(unittest.TestCase):
+    """Tests for --import-markdown source attribution behavior."""
+
+    def test_import_markdown_skips_and_reports_legacy_digest_sources(self) -> None:
+        """Legacy digest pseudo-sources are reported instead of becoming Unknown."""
+        import db as db_mod
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            output_dir = root / "output"
+            output_dir.mkdir()
+            config_path = root / "feeds.yaml"
+            config_path.write_text(
+                "feeds:\n  - name: Example\n    url: https://example.com/rss\n",
+                encoding="utf-8",
+            )
+            (output_dir / "daily-news-2026-05-29.md").write_text(
+                "# Daily RSS Digest - 2026-05-29\n\n"
+                "## Legacy Story\n\n"
+                "- Published: 2026-05-29 12:00:00 UTC\n"
+                "- Source: Daily RSS Digest - 2026-05-29\n"
+                "- Link: https://legacy.example/1\n\n"
+                "Legacy summary.\n",
+                encoding="utf-8",
+            )
+            (output_dir / "daily-news-2026-05-30.md").write_text(
+                "# Daily RSS Digest - 2026-05-30\n\n"
+                "## Real Story\n\n"
+                "- Published: 2026-05-30 12:00:00 UTC\n"
+                "- Source: Real Outlet\n"
+                "- Link: https://real.example/1\n\n"
+                "Real summary.\n",
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--import-markdown",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.tracker.track_stories", return_value=[]),
+                patch("rss_reader.dashboard.generate"),
+                redirect_stdout(stdout),
+            ):
+                rss_reader.main()
+
+            conn = db_mod.connect(output_dir / "memory_whole.db")
+            rows = conn.execute("SELECT url, source FROM headlines").fetchall()
+            conn.close()
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["url"], "https://real.example/1")
+            self.assertEqual(rows[0]["source"], "Real Outlet")
+            self.assertIn(
+                "Skipped 1 legacy markdown entries with digest pseudo-sources",
+                stdout.getvalue(),
+            )
 
 
 class TestJsonExport(unittest.TestCase):

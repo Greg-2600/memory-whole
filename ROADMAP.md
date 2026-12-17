@@ -50,7 +50,7 @@ This roadmap records the verified state of Memory Whole as of December 16, 2026 
 2. **Run CI on pull requests — S.** Add `pull_request` (and `push` for `main`) triggers to `.github/workflows/ci.yml` so black, ruff, and pytest gate every change.
 3. **Make black clean — S.** Run `black` on the five unformatted files (`fetcher.py`, `dashboard.py`, and three test files). Formatting only; no behavior change.
 4. **Untrack `feeds.yaml` — S.** Remove it from git tracking with `git rm --cached` so the local config stays ignored, and clear the committed ntfy topics; keep `feeds.example.yaml` as the tracked template (alerts/digest disabled, empty topics).
-5. **Fix markdown source attribution — M.** Make `markdown_for_feed`/`backpopulate_daily` emit the real outlet from `_feed_name` (or the feed name) in merged digest entries, and define `--import-markdown` behavior so legacy digest-titled entries do not silently become `"Unknown"`. Add regression tests in `tests/test_rss_reader.py` and `tests/test_from_markdown.py`.
+5. **Fix markdown source attribution — M — done.** `markdown_for_feed`/`backpopulate_daily` now emit the real outlet from `_feed_name` (or the feed name) in merged digest entries, and `--import-markdown` reports and skips legacy digest-titled entries instead of silently importing them as `"Unknown"`. Added regression tests in `tests/test_rss_reader.py` and `tests/test_from_markdown.py`.
 
 ## Next
 

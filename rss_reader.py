@@ -18,6 +18,8 @@ import html
 import json
 import math
 import re
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -310,52 +312,89 @@ def backpopulate_daily(
 
     Returns the number of daily files written.
     """
-    entries_by_date: dict[str, list[dict[str, Any]]] = {}
+    with tempfile.TemporaryDirectory(prefix="memory-whole-backpopulate-") as tmp_dir:
+        staging = sqlite3.connect(str(Path(tmp_dir) / "entries.sqlite3"))
+        try:
+            staging.execute("PRAGMA journal_mode=OFF")
+            staging.execute("PRAGMA synchronous=OFF")
+            staging.execute("""CREATE TABLE entries (
+                       seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+                       day       TEXT NOT NULL,
+                       published TEXT NOT NULL,
+                       payload   TEXT NOT NULL
+                   )""")
 
-    for feed_cfg in config["feeds"]:
-        name = str(feed_cfg.get("name", "Unnamed Feed"))
-        url = str(feed_cfg.get("url", "")).strip()
-        if not url:
-            continue
+            for feed_cfg in config["feeds"]:
+                name = str(feed_cfg.get("name", "Unnamed Feed"))
+                url = str(feed_cfg.get("url", "")).strip()
+                if not url:
+                    continue
 
-        # Use configured User-Agent to improve chance of successful fetch
-        ua = config.get("settings", {}).get("user_agent")
-        if ua:
-            parsed = feedparser.parse(url, request_headers={"User-Agent": ua})
-        else:
-            parsed = feedparser.parse(url)
-        item = None
-        for item in parsed.entries[:max_items]:
-            dt_item = item_datetime(item)
-            if dt_item is None:
-                continue
-            day = dt_item.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
-            entries_by_date.setdefault(day, []).append(
-                _compact_markdown_entry(item, name, max_sentences, max_words)
-            )
-        # Drop the parsed archive before fetching the next feed so two large
-        # feed payloads are not retained in memory at once.
-        parsed = None
-        item = None
+                # Use configured User-Agent to improve chance of successful fetch
+                ua = config.get("settings", {}).get("user_agent")
+                if ua:
+                    parsed = feedparser.parse(url, request_headers={"User-Agent": ua})
+                else:
+                    parsed = feedparser.parse(url)
+                item = None
+                for item in parsed.entries[:max_items]:
+                    dt_item = item_datetime(item)
+                    if dt_item is None:
+                        continue
+                    dt_utc = dt_item.astimezone(dt.timezone.utc)
+                    day = dt_utc.strftime("%Y-%m-%d")
+                    compact = _compact_markdown_entry(
+                        item, name, max_sentences, max_words
+                    )
+                    staging.execute(
+                        """INSERT INTO entries (day, published, payload)
+                           VALUES (?, ?, ?)""",
+                        (day, dt_utc.isoformat(), json.dumps(compact)),
+                    )
+                # Drop the parsed archive before fetching the next feed so two
+                # large feed payloads are not retained in memory at once.
+                parsed = None
+                item = None
 
-    for day, items in entries_by_date.items():
-        items.sort(
-            key=lambda x: item_datetime(x)
-            or dt.datetime.min.replace(tzinfo=dt.timezone.utc),
-            reverse=True,
-        )
-        title = str(
-            config.get("settings", {}).get("daily_title", "Daily RSS Digest - {date}")
-        ).format(date=day)
-        content = markdown_for_feed(
-            title, "multiple", items, max_sentences=max_sentences, max_words=max_words
-        )
-        filename = str(
-            config.get("settings", {}).get("merged_filename", "daily-news-{date}.md")
-        ).format(date=day)
-        write_markdown(output_dir / filename, content)
+            staging.commit()
+            days = [
+                row[0]
+                for row in staging.execute(
+                    "SELECT day FROM entries GROUP BY day ORDER BY MIN(seq)"
+                )
+            ]
+            for day in days:
+                items = [
+                    json.loads(row[0])
+                    for row in staging.execute(
+                        """SELECT payload FROM entries
+                           WHERE day = ?
+                           ORDER BY published DESC, seq ASC""",
+                        (day,),
+                    )
+                ]
+                title = str(
+                    config.get("settings", {}).get(
+                        "daily_title", "Daily RSS Digest - {date}"
+                    )
+                ).format(date=day)
+                content = markdown_for_feed(
+                    title,
+                    "multiple",
+                    items,
+                    max_sentences=max_sentences,
+                    max_words=max_words,
+                )
+                filename = str(
+                    config.get("settings", {}).get(
+                        "merged_filename", "daily-news-{date}.md"
+                    )
+                ).format(date=day)
+                write_markdown(output_dir / filename, content)
 
-    return len(entries_by_date)
+            return len(days)
+        finally:
+            staging.close()
 
 
 def detect_important_clusters(

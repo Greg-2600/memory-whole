@@ -129,6 +129,28 @@ class TestHeadlines(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "Recent")
         conn.close()
 
+    def test_get_recent_headlines_can_bound_summary_length(self) -> None:
+        conn = _make_conn()
+        db.upsert_headline(
+            conn,
+            url="http://example.com/long",
+            title="Long summary",
+            source="A",
+            published_at="2026-03-27",
+            first_seen="2026-03-27",
+            last_seen="2026-03-27",
+            summary="abcdefghij" * 100,
+        )
+        conn.commit()
+
+        full = db.get_recent_headlines(conn, days=1)
+        self.assertEqual(len(full[0]["summary"]), 1000)
+
+        bounded = db.get_recent_headlines(conn, days=1, max_summary_chars=25)
+        self.assertEqual(bounded[0]["summary"], "abcdefghij" * 2 + "abcde")
+        self.assertEqual(bounded[0]["title"], "Long summary")
+        conn.close()
+
 
 class TestStories(unittest.TestCase):
     """Tests for story CRUD and lifecycle."""

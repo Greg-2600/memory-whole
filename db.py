@@ -112,19 +112,34 @@ def upsert_headline(
     )
 
 
-def get_recent_headlines(conn: sqlite3.Connection, days: int = 14) -> list[sqlite3.Row]:
-    """Headlines seen within the last *days* days."""
+def get_recent_headlines(
+    conn: sqlite3.Connection,
+    days: int = 14,
+    max_summary_chars: int | None = None,
+) -> list[sqlite3.Row]:
+    """Headlines seen within the last *days* days.
+
+    When *max_summary_chars* is set, summaries are truncated in SQL so callers
+    that only need bounded text (such as story clustering) do not load full
+    article summaries for every recent headline into Python memory.
+    """
     anchor_row = conn.execute(
         "SELECT MAX(last_seen) AS anchor FROM headlines"
     ).fetchone()
     anchor = anchor_row["anchor"] if anchor_row and anchor_row["anchor"] else "now"
+    if max_summary_chars is None:
+        summary_select = "summary"
+        params: tuple[Any, ...] = (anchor, f"-{days}")
+    else:
+        summary_select = "substr(summary, 1, ?) AS summary"
+        params = (int(max_summary_chars), anchor, f"-{days}")
     return conn.execute(
-        """SELECT id, url, title, source, published_at,
-                  first_seen, last_seen, summary, story_id
-           FROM headlines
-           WHERE last_seen >= date(?, ? || ' days')
-           ORDER BY last_seen DESC""",
-        (anchor, f"-{days}"),
+        f"""SELECT id, url, title, source, published_at,
+                   first_seen, last_seen, {summary_select}, story_id
+            FROM headlines
+            WHERE last_seen >= date(?, ? || ' days')
+            ORDER BY last_seen DESC""",
+        params,
     ).fetchall()
 
 

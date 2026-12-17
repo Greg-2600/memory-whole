@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from sklearn.cluster import DBSCAN
@@ -69,6 +69,12 @@ def _safe_import_faiss() -> tuple[Any | None, bool]:
 
 
 faiss, _HAS_FAISS = _safe_import_faiss()
+
+# Bound the number of query rows scored at once during nearest-neighbor search.
+# sklearn's brute-force cosine search materializes distance buffers roughly
+# proportional to queries * corpus, so querying all rows at once is a large
+# transient allocation for thousands of recent headlines.
+_NEAREST_NEIGHBOR_QUERY_CHUNK = 256
 
 
 @dataclass(frozen=True)
@@ -424,9 +430,9 @@ def _labels_to_groups(
 def _nearest_neighbor_pairs(
     vectors: np.ndarray,
     neighbor_k: int,
-) -> list[tuple[int, int, float]]:
+) -> Iterator[tuple[int, int, float]]:
     if len(vectors) < 2:
-        return []
+        return
 
     k = min(max(2, neighbor_k + 1), len(vectors))
     matrix = np.asarray(vectors, dtype=np.float32)
@@ -436,24 +442,25 @@ def _nearest_neighbor_pairs(
         index = faiss.IndexFlatIP(contiguous.shape[1])
         index.add(contiguous)
         scores, indices = index.search(contiguous, k)
-        pairs: list[tuple[int, int, float]] = []
         for i, row in enumerate(indices):
             for score, j in zip(scores[i], row):
                 if j < 0 or int(j) == i:
                     continue
-                pairs.append((i, int(j), float(score)))
-        return pairs
+                yield i, int(j), float(score)
+        return
 
     nn = NearestNeighbors(n_neighbors=k, metric="cosine")
     nn.fit(matrix)
-    distances, indices = nn.kneighbors(matrix)
-    pairs = []
-    for i, row in enumerate(indices):
-        for distance, j in zip(distances[i], row):
-            if j < 0 or int(j) == i:
-                continue
-            pairs.append((i, int(j), 1.0 - float(distance)))
-    return pairs
+    total = matrix.shape[0]
+    for start in range(0, total, _NEAREST_NEIGHBOR_QUERY_CHUNK):
+        end = min(start + _NEAREST_NEIGHBOR_QUERY_CHUNK, total)
+        distances, indices = nn.kneighbors(matrix[start:end])
+        for offset, row in enumerate(indices):
+            i = start + offset
+            for distance, j in zip(distances[offset], row):
+                if j < 0 or int(j) == i:
+                    continue
+                yield i, int(j), 1.0 - float(distance)
 
 
 def _lexical_similarity(left: str, right: str) -> float:

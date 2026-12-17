@@ -76,6 +76,13 @@ faiss, _HAS_FAISS = _safe_import_faiss()
 # transient allocation for thousands of recent headlines.
 _NEAREST_NEIGHBOR_QUERY_CHUNK = 256
 
+# Bound the text fed into TF-IDF feature extraction. Headline summaries can be
+# hundreds of words each; vectorizing all of them builds a huge unigram/bigram
+# vocabulary and sparse matrix. The title plus the first ~600 characters carry
+# enough lexical signal for story clustering while keeping that transient
+# memory bounded.
+_MAX_CLUSTERING_TEXT_CHARS = 600
+
 
 @dataclass(frozen=True)
 class ClusterSettings:
@@ -269,9 +276,13 @@ def _vectorize_texts(
         return dense_embeddings, "embeddings"
 
     vectorizer = TfidfVectorizer(
-        max_features=5000, ngram_range=(1, 2), stop_words="english"
+        max_features=5000,
+        ngram_range=(1, 2),
+        stop_words="english",
+        dtype=np.float32,
     )
-    sparse = vectorizer.fit_transform(texts)
+    bounded_texts = [_bound_clustering_text(text) for text in texts]
+    sparse = vectorizer.fit_transform(bounded_texts)
 
     if sparse.shape[0] < 2 or sparse.shape[1] < 2:
         dense = sparse.toarray()
@@ -475,9 +486,16 @@ def _lexical_similarity(left: str, right: str) -> float:
     return SequenceMatcher(None, left.lower(), right.lower()).ratio() * 100.0
 
 
+def _bound_clustering_text(text: str) -> str:
+    if len(text) <= _MAX_CLUSTERING_TEXT_CHARS:
+        return text
+    return text[:_MAX_CLUSTERING_TEXT_CHARS]
+
+
 def _combine_text(title: str, body: str) -> str:
     parts = [strip_html(title), strip_html(body)]
-    return " ".join(part for part in parts if part).strip()
+    text = " ".join(part for part in parts if part).strip()
+    return _bound_clustering_text(text)
 
 
 def _normalize_title(value: str) -> str:

@@ -237,6 +237,58 @@ class TestNearestNeighborBatching(unittest.TestCase):
         self.assertGreater(lookup[(0, 1)], 0.9)
 
 
+class TestBoundedTextVectorization(unittest.TestCase):
+    """Verify TF-IDF input is bounded and stored in single precision."""
+
+    def test_combine_text_caps_long_summary_length(self) -> None:
+        title = "Major earthquake hits California coast"
+        body = " ".join(f"detail{i}" for i in range(500))
+        text = clustering._combine_text(title, body)
+        self.assertEqual(len(text), clustering._MAX_CLUSTERING_TEXT_CHARS)
+        self.assertTrue(text.startswith(title))
+
+    def test_record_text_is_bounded_for_clustering(self) -> None:
+        entry = {
+            "title": "Major earthquake hits California coast",
+            "summary": " ".join(f"word{i}" for i in range(1000)),
+            "_feed_name": "Source",
+        }
+        record = clustering._record_from_entry(entry)
+        self.assertLessEqual(len(record.text), clustering._MAX_CLUSTERING_TEXT_CHARS)
+
+    def test_tfidf_vectorization_bounds_docs_and_returns_float32(self) -> None:
+        long_docs = [
+            "earthquake coast " + " ".join(f"filler{i}" for i in range(400)),
+            "earthquake coast " + " ".join(f"other{i}" for i in range(400)),
+            "stock market earnings " + " ".join(f"market{i}" for i in range(400)),
+        ]
+        seen_lengths: list[int] = []
+        original = clustering.TfidfVectorizer
+
+        def capture_vectorizer(*args, **kwargs):
+            vectorizer = original(*args, **kwargs)
+            fit_transform = vectorizer.fit_transform
+
+            def wrapped_fit_transform(docs):
+                seen_lengths.extend(len(doc) for doc in docs)
+                return fit_transform(docs)
+
+            vectorizer.fit_transform = wrapped_fit_transform
+            return vectorizer
+
+        with mock.patch.object(
+            clustering, "TfidfVectorizer", side_effect=capture_vectorizer
+        ):
+            vectors, mode = clustering._vectorize_texts(
+                long_docs, clustering.ClusterSettings(use_embeddings=False)
+            )
+
+        self.assertEqual(mode, "tfidf")
+        self.assertEqual(vectors.dtype, np.float32)
+        self.assertTrue(seen_lengths)
+        self.assertLessEqual(max(seen_lengths), clustering._MAX_CLUSTERING_TEXT_CHARS)
+
+
 class TestLazyEmbeddingImport(unittest.TestCase):
     """Verify heavy embedding imports happen only when embeddings are computed."""
 

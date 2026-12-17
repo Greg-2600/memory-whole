@@ -41,14 +41,6 @@ except ImportError:  # pragma: no cover - optional dependency
     _HAS_RAPIDFUZZ = False
 
 try:
-    from sentence_transformers import SentenceTransformer
-
-    _HAS_SENTENCE_TRANSFORMERS = True
-except ImportError:  # pragma: no cover - optional dependency
-    SentenceTransformer = None
-    _HAS_SENTENCE_TRANSFORMERS = False
-
-try:
     import hdbscan as _hdbscan
 
     _HAS_HDBSCAN = True
@@ -254,7 +246,11 @@ def _vectorize_texts(
 
 @lru_cache(maxsize=1)
 def _load_sentence_transformer(model_name: str) -> Any | None:
-    if not _HAS_SENTENCE_TRANSFORMERS:
+    # Import lazily so importing clustering/rss_reader or using the TF-IDF
+    # fallback never pulls in sentence_transformers and torch.
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:  # pragma: no cover - optional dependency
         return None
     try:
         return SentenceTransformer(model_name)

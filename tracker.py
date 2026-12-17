@@ -18,11 +18,13 @@ import db
 from utils import slugify
 
 try:
+    from clustering import MAX_CLUSTERING_TEXT_CHARS as _MAX_CLUSTERING_TEXT_CHARS
     from clustering import cluster_headlines as _hybrid_cluster_headlines
 
     _HAS_SKLEARN = True
 except ImportError:
     _hybrid_cluster_headlines = None
+    _MAX_CLUSTERING_TEXT_CHARS = 600
 
     try:
         from sklearn.cluster import DBSCAN
@@ -57,7 +59,11 @@ def track_stories(
     Returns a list of merge/split events detected during this run.
     """
     events: list[StoryEvent] = []
-    headlines = db.get_recent_headlines(conn, days=cluster_days)
+    headlines = db.get_recent_headlines(
+        conn,
+        days=cluster_days,
+        max_summary_chars=_MAX_CLUSTERING_TEXT_CHARS,
+    )
     if len(headlines) < 2:
         # Not enough data to cluster — assign singletons as own stories
         for h in headlines:
@@ -184,7 +190,9 @@ def _cluster_headlines(
 
     docs: list[str] = []
     for h in headlines:
-        text = (h["title"] or "") + " " + (h["summary"] or "")
+        text = ((h["title"] or "") + " " + (h["summary"] or ""))[
+            :_MAX_CLUSTERING_TEXT_CHARS
+        ]
         docs.append(text)
 
     vec = TfidfVectorizer(max_features=2000, stop_words="english")

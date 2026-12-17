@@ -2,6 +2,7 @@
 
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 import db
 import tracker
@@ -133,6 +134,44 @@ class TestTrackStories(unittest.TestCase):
         events = tracker.track_stories(conn)
         self.assertIsInstance(events, list)
         self.assertEqual(events, [])
+        conn.close()
+
+    def test_track_stories_bounds_loaded_headline_summaries(self) -> None:
+        conn = _make_conn()
+        long_summary = "s" * 5000
+        _insert_headlines(
+            conn,
+            [
+                {
+                    "url": "http://example.com/long-summary",
+                    "title": "Long summary tracking test",
+                    "source": "A",
+                    "published_at": "2026-03-27",
+                    "first_seen": "2026-03-27",
+                    "last_seen": "2026-03-27",
+                    "summary": long_summary,
+                },
+            ],
+        )
+        original = db.get_recent_headlines
+        loaded_rows: list[sqlite3.Row] = []
+
+        def capture(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            loaded_rows.extend(rows)
+            return rows
+
+        with patch("tracker.db.get_recent_headlines", side_effect=capture) as spy:
+            tracker.track_stories(conn)
+            kwargs = spy.call_args.kwargs
+
+        self.assertEqual(
+            kwargs["max_summary_chars"], tracker._MAX_CLUSTERING_TEXT_CHARS
+        )
+        self.assertEqual(len(loaded_rows), 1)
+        self.assertEqual(
+            len(loaded_rows[0]["summary"]), tracker._MAX_CLUSTERING_TEXT_CHARS
+        )
         conn.close()
 
     def test_story_event_dataclass(self) -> None:

@@ -17,11 +17,10 @@ import datetime as dt
 import html
 import json
 import math
-import re
 import sqlite3
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 # New pipeline modules
 import feedparser
@@ -35,6 +34,18 @@ import fetcher
 import tracker
 from clustering import MAX_CLUSTERING_TEXT_CHARS
 from clustering import cluster_entries as _cluster_entries
+
+# Backward-compatible re-exports of the extracted Markdown digest helpers.
+from markdown_io import (  # noqa: F401
+    _compact_markdown_entry,
+    _iter_markdown_file_entries,
+    _parse_markdown_section,
+    iter_entries_from_markdown,
+    load_entries_from_markdown,
+    markdown_for_feed,
+    write_markdown,
+    write_multi_source_md,
+)
 from utils import (
     DEFAULT_USER_AGENT,
     favicon_for_source,
@@ -42,7 +53,6 @@ from utils import (
     item_datetime,
     slugify,
     strip_html,
-    summarize_text,
 )
 
 # Optional heavy deps for legacy clustering path
@@ -194,124 +204,6 @@ def load_config(path: Path) -> dict[str, Any]:
     # Allow feeds to be fetched with a configurable User-Agent (helps bypass simple bot blocks)
     data["settings"].setdefault("user_agent", DEFAULT_USER_AGENT)
     return data
-
-
-def markdown_for_feed(
-    feed_name: str,
-    feed_url: str,
-    entries: list[dict[str, Any]],
-    max_sentences: int = 2,
-    max_words: int = 80,
-) -> str:
-    """Render a list of feed `entries` into a Markdown string.
-
-    The output includes a title, source, generation timestamp and a section
-    for each item with published time, source, link and a short summary.
-    """
-    lines: list[str] = []
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    lines.append(f"# {feed_name}")
-    lines.append("")
-    lines.append(f"Source: {feed_url}")
-    lines.append(f"Generated: {now}")
-    lines.append("")
-
-    if not entries:
-        lines.append("No items found.")
-        lines.append("")
-        return "\n".join(lines)
-
-    for entry in entries:
-        title = html.unescape(first_non_empty(entry.get("title"), "Untitled"))
-        link = first_non_empty(entry.get("link"), "")
-        content_value = ""
-        if isinstance(entry.get("content"), list) and entry.get("content"):
-            first_content = entry["content"][0]
-            if isinstance(first_content, dict):
-                content_value = first_non_empty(first_content.get("value"), "")
-
-        raw_text = first_non_empty(
-            content_value,
-            entry.get("summary"),
-            entry.get("description"),
-            "",
-        )
-        summary = summarize_text(
-            raw_text, max_sentences=max_sentences, max_words=max_words
-        )
-        source = first_non_empty(
-            entry.get("_feed_name"),
-            (
-                entry.get("source", {}).get("title")
-                if isinstance(entry.get("source"), dict)
-                else ""
-            ),
-            feed_name,
-        )
-
-        published_dt = item_datetime(entry)
-        published = (
-            published_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-            if published_dt
-            else "Unknown"
-        )
-
-        lines.append(f"## {title}")
-        lines.append("")
-        lines.append(f"- Published: {published}")
-        lines.append(f"- Source: {source}")
-        if link:
-            lines.append(f"- Link: {link}")
-        lines.append("")
-        if summary:
-            lines.append(summary)
-            lines.append("")
-
-    return "\n".join(lines)
-
-
-def write_markdown(path: Path, content: str) -> None:
-    """Write `content` to `path`, creating parent directories as needed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content.strip() + "\n", encoding="utf-8")
-
-
-def _compact_markdown_entry(
-    entry: dict[str, Any],
-    feed_name: str,
-    max_sentences: int,
-    max_words: int,
-) -> dict[str, Any]:
-    """Reduce a feedparser entry to the fields markdown rendering needs.
-
-    The bounded summary replaces the full entry (which can carry large raw
-    article content), so backpopulation does not retain every archive item
-    in memory while collecting daily files.
-    """
-    content_value = ""
-    content_items = entry.get("content")
-    if isinstance(content_items, list) and content_items:
-        first_content = content_items[0]
-        if isinstance(first_content, dict):
-            content_value = first_non_empty(first_content.get("value"), "")
-    raw_text = first_non_empty(
-        content_value,
-        entry.get("summary"),
-        entry.get("description"),
-        "",
-    )
-    summary = summarize_text(raw_text, max_sentences=max_sentences, max_words=max_words)
-    compact: dict[str, Any] = {
-        "title": entry.get("title"),
-        "link": first_non_empty(entry.get("link"), ""),
-        "summary": summary,
-        "_feed_name": feed_name,
-    }
-    published = entry.get("published_parsed") or entry.get("updated_parsed")
-    if published:
-        compact["published_parsed"] = published
-    return compact
 
 
 def backpopulate_daily(
@@ -953,56 +845,6 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
     (output_dir / "calendar.html").write_text("\n".join(html_lines), encoding="utf-8")
 
 
-def write_multi_source_md(clusters: list[dict[str, Any]], output_dir: Path) -> None:
-    """Write a simple markdown file listing clusters with scoring metrics.
-
-    Includes `persistence_days` and `velocity` so downstream analysis can
-    ingest those numbers easily.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = []
-    lines.append("# Multi-source stories\n")
-    if not clusters:
-        lines.append("No clusters found.")
-        (output_dir / "multi_source_stories.md").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8"
-        )
-        return
-
-    for c in sorted(clusters, key=lambda x: x.get("score", 0.0), reverse=True):
-        title = c.get("rep_title") or "Story"
-        score = float(c.get("score", 0.0))
-        mentions = int(c.get("mentions", 0))
-        sources = c.get("sources", [])
-        start = c.get("start")
-        end = c.get("end")
-        persistence = int(c.get("persistence_days", 1))
-        velocity = float(c.get("velocity", 0.0))
-
-        lines.append(f"## {title}")
-        lines.append("")
-        lines.append(f"- Score: {score:.3f}")
-        lines.append(f"- Mentions: {mentions}")
-        lines.append(f"- Sources: {', '.join(sources)}")
-        lines.append(f"- Start: {start}")
-        lines.append(f"- End: {end}")
-        lines.append(f"- Persistence_days: {persistence}")
-        lines.append(f"- Velocity: {velocity:.3f}")
-        lines.append("")
-        # list member items
-        for it in c.get("items", []):
-            link = it.get("link") or ""
-            it_title = it.get("title") or link
-            feed = it.get("feed") or ""
-            date = it.get("date") or ""
-            lines.append(f"- [{it_title}]({link}) — {feed} — {date}")
-        lines.append("")
-
-    (output_dir / "multi_source_stories.md").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8"
-    )
-
-
 def write_review_ui(clusters: list[dict[str, Any]], output_dir: Path) -> None:
     """Write a small static review UI (JSON + HTML) for manual annotation.
 
@@ -1076,91 +918,6 @@ def write_review_ui(clusters: list[dict[str, Any]], output_dir: Path) -> None:
     ]
 
     (output_dir / "review.html").write_text("\n".join(html_lines), encoding="utf-8")
-
-
-def _parse_markdown_section(lines: list[str]) -> dict[str, Any]:
-    """Parse one `## Title` markdown section into an entry dict."""
-    title = lines[0].strip() if lines else "Untitled"
-    published = None
-    source = None
-    link = None
-    body_lines: list[str] = []
-    for ln in lines[1:]:
-        m = re.match(r"- Published:\s*(.+)", ln)
-        if m:
-            dt_str = m.group(1).strip()
-            try:
-                dt_obj = dt.datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S UTC")
-                published = (
-                    dt_obj.year,
-                    dt_obj.month,
-                    dt_obj.day,
-                    dt_obj.hour,
-                    dt_obj.minute,
-                    dt_obj.second,
-                    0,
-                    0,
-                    0,
-                )
-            except ValueError:
-                published = None
-            continue
-        m = re.match(r"- Source:\s*(.+)", ln)
-        if m:
-            source = m.group(1).strip()
-            continue
-        m = re.match(r"- Link:\s*(.+)", ln)
-        if m:
-            link = m.group(1).strip()
-            continue
-        body_lines.append(ln)
-
-    summary = "\n".join(body_lines).strip()
-    entry: dict[str, Any] = {"title": title, "summary": summary}
-    if link:
-        entry["link"] = link
-    if source:
-        entry["_feed_name"] = source
-    if published:
-        entry["published_parsed"] = tuple(published)
-    return entry
-
-
-def _iter_markdown_file_entries(path: Path) -> Iterator[dict[str, Any]]:
-    """Yield entries from a single markdown digest without loading it whole."""
-    section: list[str] | None = None
-    with path.open("r", encoding="utf-8") as handle:
-        for raw_line in handle:
-            line = raw_line.rstrip("\n")
-            if line.startswith("## "):
-                if section is not None:
-                    yield _parse_markdown_section(section)
-                section = [line[3:].strip()]
-            elif section is not None:
-                section.append(line)
-    if section is not None:
-        yield _parse_markdown_section(section)
-
-
-def iter_entries_from_markdown(output_dir: Path) -> Iterator[dict[str, Any]]:
-    """Lazily yield entries from Markdown digest files in *output_dir*.
-
-    Files are read one at a time and entries are yielded section by section so
-    `--import-markdown` can upsert each entry without retaining the entire
-    archive (including every summary) in memory.
-    """
-    for md in sorted(output_dir.glob("*.md")):
-        yield from _iter_markdown_file_entries(md)
-
-
-def load_entries_from_markdown(output_dir: Path) -> list[dict[str, Any]]:
-    """Scan `output_dir` for Markdown digest files and parse entries.
-
-    Expects files with sections starting `## Title` and metadata lines like
-    `- Published: 2026-..` `- Source:` and `- Link:` followed by summary.
-    Returns a list of dicts compatible with other processing functions.
-    """
-    return list(iter_entries_from_markdown(output_dir))
 
 
 def main() -> None:  # pylint: disable=too-many-locals

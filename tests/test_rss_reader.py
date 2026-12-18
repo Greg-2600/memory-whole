@@ -166,6 +166,74 @@ settings:
             self.assertIn("root", str(ctx.exception))
             self.assertIn("mapping", str(ctx.exception))
 
+    def test_load_config_rejects_invalid_nested_values(self) -> None:
+        """Nested numeric/range and destination errors fail with a ValueError."""
+        bad_options = [
+            (
+                "settings",
+                "summary_max_sentences: nope\n",
+                "settings.summary_max_sentences",
+            ),
+            (
+                "settings",
+                "fetch_backoff_seconds: -1\n",
+                "settings.fetch_backoff_seconds",
+            ),
+            ("silence", "lookback_days: 0\n", "silence.lookback_days"),
+            ("framing", "min_divergence: 9.5\n", "framing.min_divergence"),
+            ("alerts", "min_peak_sources: 0\n", "alerts.min_peak_sources"),
+            ("alerts", "webhook_url: ftp://example.com/hook\n", "alerts.webhook_url"),
+            ("alerts", "ntfy_topic: ../escape\n", "alerts.ntfy_topic"),
+            ("digest", "smtp_port: 70000\n", "digest.smtp_port"),
+            ("digest", "ntfy_topic: 'bad topic'\n", "digest.ntfy_topic"),
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            for section, option, expected in bad_options:
+                with self.subTest(section=section, option=option.strip()):
+                    config_path.write_text(
+                        "feeds:\n"
+                        "  - name: Example\n"
+                        "    url: https://example.com/rss\n"
+                        f"{section}:\n"
+                        f"  {option}",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ValueError) as ctx:
+                        load_config(config_path)
+                    self.assertIn(expected, str(ctx.exception))
+
+    def test_load_config_accepts_valid_nested_notification_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            config_path.write_text(
+                "feeds:\n"
+                "  - name: Example\n"
+                "    url: https://example.com/rss\n"
+                "settings:\n"
+                "  summary_max_sentences: 4\n"
+                "  fetch_backoff_seconds: 0\n"
+                "  max_item_age_days: 0\n"
+                "silence:\n"
+                "  min_sources_covering: 2\n"
+                "  lookback_days: 7\n"
+                "framing:\n"
+                "  min_sources: 3\n"
+                "  min_divergence: 0.5\n"
+                "  lookback_days: 14\n"
+                "alerts:\n"
+                "  ntfy_topic: mw-alerts_topic\n"
+                "  min_peak_sources: 2\n"
+                "  webhook_url: https://example.com/hook\n"
+                "digest:\n"
+                "  ntfy_topic: mw-digest-topic\n"
+                "  smtp_port: 587\n",
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+            self.assertEqual(config["alerts"]["ntfy_topic"], "mw-alerts_topic")
+            self.assertEqual(config["digest"]["smtp_port"], 587)
+
 
 class TestMarkdown(unittest.TestCase):
     """Tests for Markdown rendering of feeds and entries."""

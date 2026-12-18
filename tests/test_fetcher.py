@@ -453,6 +453,141 @@ class TestValidateFeeds(unittest.TestCase):
         self.assertTrue(results[1].ok)
         self.assertEqual(results[1].name, "Good")
 
+    def test_nested_numeric_options_reject_bad_types_and_ranges(self) -> None:
+        """Nested numeric options are checked instead of coerced at runtime."""
+        cases = [
+            ("settings", "max_items_per_feed", 0),
+            ("settings", "max_items_per_feed", "10"),
+            ("settings", "summary_max_sentences", 0),
+            ("settings", "summary_max_sentences", "six"),
+            ("settings", "summary_max_sentences", 2.5),
+            ("settings", "summary_max_sentences", True),
+            ("settings", "summary_max_words", 0),
+            ("settings", "fetch_max_attempts", 0),
+            ("settings", "fetch_backoff_seconds", -0.1),
+            ("settings", "fetch_backoff_seconds", "fast"),
+            ("settings", "fetch_backoff_seconds", True),
+            ("settings", "max_item_age_days", -1),
+            ("settings", "max_item_age_days", "90"),
+            ("silence", "min_sources_covering", 0),
+            ("silence", "lookback_days", 0),
+            ("framing", "min_sources", 0),
+            ("framing", "lookback_days", 0),
+            ("framing", "min_divergence", -0.01),
+            ("framing", "min_divergence", 2.01),
+            ("framing", "min_divergence", "high"),
+            ("alerts", "min_peak_sources", 0),
+            ("digest", "smtp_port", 0),
+            ("digest", "smtp_port", 65536),
+            ("digest", "smtp_port", "587"),
+            ("digest", "smtp_port", True),
+        ]
+        for section, key, value in cases:
+            with self.subTest(section=section, key=key, value=value):
+                config = {
+                    "feeds": [
+                        {"name": "Feed", "url": "https://example.com/rss"},
+                    ],
+                    section: {key: value},
+                }
+                results = fetcher.validate_feeds(config)
+                errors = [e for r in results for e in r.errors]
+                self.assertTrue(
+                    any(f"{section}.{key}" in e for e in errors),
+                    errors,
+                )
+
+    def test_nested_numeric_option_boundaries_are_accepted(self) -> None:
+        config = {
+            "feeds": [{"name": "Feed", "url": "https://example.com/rss"}],
+            "settings": {
+                "max_items_per_feed": None,
+                "summary_max_sentences": 1,
+                "summary_max_words": 1,
+                "fetch_max_attempts": 1,
+                "fetch_backoff_seconds": 0,
+                "max_item_age_days": 0,
+            },
+            "silence": {"min_sources_covering": 1, "lookback_days": 1},
+            "framing": {"min_sources": 1, "min_divergence": 2.0, "lookback_days": 1},
+            "alerts": {"min_peak_sources": 1},
+            "digest": {"smtp_port": 65535},
+        }
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].ok)
+
+    def test_notification_destinations_are_validated(self) -> None:
+        bad_topics = [
+            "../secret",
+            "foo/bar",
+            "https://evil.example/topic",
+            "bad topic",
+            "bad\ntopic",
+            "topic\x00",
+            "topic?priority=high",
+            123,
+        ]
+        for topic in bad_topics:
+            for section in ("alerts", "digest"):
+                with self.subTest(section=section, topic=topic):
+                    config = {
+                        "feeds": [
+                            {"name": "Feed", "url": "https://example.com/rss"},
+                        ],
+                        section: {"ntfy_topic": topic},
+                    }
+                    results = fetcher.validate_feeds(config)
+                    errors = [e for r in results for e in r.errors]
+                    self.assertTrue(
+                        any(f"{section}.ntfy_topic" in e for e in errors), errors
+                    )
+
+        bad_urls = [
+            "ftp://example.com/hook",
+            "javascript:alert(1)",
+            "https://example.com/hook\r\nX-Test: 1",
+            "not-a-url",
+            123,
+        ]
+        for url in bad_urls:
+            with self.subTest(webhook_url=url):
+                config = {
+                    "feeds": [
+                        {"name": "Feed", "url": "https://example.com/rss"},
+                    ],
+                    "alerts": {"webhook_url": url},
+                }
+                results = fetcher.validate_feeds(config)
+                errors = [e for r in results for e in r.errors]
+                self.assertTrue(any("alerts.webhook_url" in e for e in errors), errors)
+
+    def test_valid_notification_destinations_are_accepted(self) -> None:
+        config = {
+            "feeds": [{"name": "Feed", "url": "https://example.com/rss"}],
+            "alerts": {
+                "ntfy_topic": "mw-alerts_26951b89",
+                "webhook_url": "https://example.com/hook",
+            },
+            "digest": {
+                "ntfy_topic": "mw-digest.b678dce8",
+                "smtp_port": 1,
+            },
+        }
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].ok)
+
+    def test_empty_notification_destinations_are_allowed(self) -> None:
+        config = {
+            "feeds": [{"name": "Feed", "url": "https://example.com/rss"}],
+            "alerts": {"ntfy_topic": "", "webhook_url": ""},
+            "digest": {"ntfy_topic": ""},
+        }
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].ok)
+
 
 if __name__ == "__main__":
     unittest.main()

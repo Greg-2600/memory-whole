@@ -81,6 +81,7 @@ Each feed is classified by political lean (`left`, `center-left`, `center`, `cen
 | `alerts.py` | Push notifications (ntfy.sh) and webhooks when stories disappear |
 | `digest.py` | Daily summary via ntfy, email (SMTP), and local file |
 | `utils.py` | Slugify, color/lean mappings, favicon lookups |
+| `repair.py` | Recovers legacy `"Unknown"` / digest-title headline sources from Markdown digests |
 | `rss_reader.py` | CLI entry point that orchestrates the full pipeline |
 
 ### Dashboard
@@ -161,6 +162,12 @@ python rss_reader.py --dashboard-only
 # Import existing markdown digests into the DB
 python rss_reader.py --import-markdown
 
+# Preview repairing legacy "Unknown"/digest-title sources from output/*.md
+python rss_reader.py --repair-sources --dry-run
+
+# Apply the source repairs
+python rss_reader.py --repair-sources
+
 # Check current status
 python rss_reader.py --status
 ```
@@ -175,7 +182,25 @@ python rss_reader.py --status
 | `--fetch-only` | Fetch and store headlines, skip tracking/dashboard |
 | `--dashboard-only` | Regenerate dashboard from existing DB |
 | `--import-markdown` | Import markdown digests into the database (reports and skips legacy entries whose source is only the digest title) |
+| `--repair-sources` | Repair historical `"Unknown"` or digest-title headline sources using available Markdown digest files in the output directory |
+| `--dry-run` | With `--repair-sources`, report inspected/matched/updated/skipped counts without modifying the database |
 | `--status` | Print current DB stats and exit |
+
+### Repairing legacy source attribution
+
+Older imports could store headlines with the source `"Unknown"` or a digest
+title such as `Daily RSS Digest - 2026-05-29`. If per-feed or otherwise
+corrected Markdown digest files are still present in the output directory,
+`--repair-sources` matches headlines by URL to a usable `- Source:` line and
+updates only those legacy rows. Entries whose Markdown source is also a
+placeholder are ignored, conflicting sources for the same URL are skipped as
+ambiguous, and already-attributed rows are never overwritten. Preview the
+counts first, then apply the same idempotent pass:
+
+```bash
+python rss_reader.py --repair-sources --dry-run
+python rss_reader.py --repair-sources
+```
 
 > **First run:** When the database is empty, the pipeline automatically backpopulates all available historical data from RSS feed archives — typically 2–3 weeks of headlines depending on the feed.
 
@@ -357,6 +382,7 @@ memory_whole/
 ├── alerts.py               # Disappearance alerts (ntfy, webhooks)
 ├── digest.py               # Daily digest (ntfy, email, file)
 ├── utils.py                # Shared helpers (colors, leans, slugify)
+├── repair.py               # Recover legacy headline attribution from Markdown
 ├── feeds.yaml              # Feed configuration (27 sources)
 ├── feeds.example.yaml      # Example config for new users
 ├── Dockerfile              # Container image

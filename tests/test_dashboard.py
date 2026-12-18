@@ -339,3 +339,30 @@ def test_story_page_streams_headlines_without_full_fetch(tmp_path, monkeypatch):
     content = page_path.read_text(encoding="utf-8")
     assert "3 headlines" in content
     assert "Big earthquake hits coast" in content
+
+
+def test_framing_card_uses_total_counts_for_bounded_samples():
+    from framing import FramingDivergence
+
+    left = [("CNN Top Stories", f"left {i}", (i - 8) / 10) for i in range(16)]
+    right = [("FOX News Latest", f"right {i}", (i - 8) / 10) for i in range(16)]
+    divergence = FramingDivergence(
+        story_id=7,
+        title="Many Headlines",
+        importance_score=50.0,
+        left_sentiment=0.5,
+        right_sentiment=-0.5,
+        center_sentiment=0.0,
+        divergence=1.0,
+        left_headlines=left,
+        right_headlines=right,
+        left_headline_count=40,
+        right_headline_count=25,
+    )
+
+    content = dashboard._render_framing([divergence])
+
+    assert "Left avg: +0.50 (40)" in content
+    assert "Right avg: -0.50 (25)" in content
+    assert "and 34 more headlines" in content
+    assert "and 19 more headlines" in content

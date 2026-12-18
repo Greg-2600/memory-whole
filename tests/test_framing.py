@@ -2,7 +2,12 @@
 
 from datetime import datetime, timedelta
 
-from framing import FramingDivergence, analyze_framing
+from framing import (
+    MAX_RETAINED_HEADLINES_PER_SIDE,
+    FramingDivergence,
+    _BoundedHeadlines,
+    analyze_framing,
+)
 
 
 def _add_story(conn, title="Test Story", score=10.0, sources=4, status="active"):
@@ -217,3 +222,56 @@ def test_center_sentiment_calculated(conn):
     if results:
         # center_sentiment should be a float (AP is center)
         assert isinstance(results[0].center_sentiment, float)
+
+
+def test_bounds_retained_headlines_but_keeps_counts(conn):
+    """Large stories keep bounded samples while reporting full side counts."""
+    sid = _add_story(conn, "Huge Story", sources=4, score=80.0)
+    left_count = 40
+    right_count = 30
+    left_sources = ["CNN Top Stories", "MSNBC Top Stories"]
+    right_sources = ["FOX News Latest", "Breitbart"]
+    for i in range(left_count):
+        _add_headline(
+            conn,
+            sid,
+            left_sources[i % len(left_sources)],
+            f"Wonderful victory celebrates amazing progress [{i}]",
+        )
+    for i in range(right_count):
+        _add_headline(
+            conn,
+            sid,
+            right_sources[i % len(right_sources)],
+            f"Devastating disaster horrible suffering [{i}]",
+        )
+
+    results = analyze_framing(conn, min_divergence=0.1)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == left_count
+    assert d.right_headline_count == right_count
+    assert len(d.left_headlines) <= MAX_RETAINED_HEADLINES_PER_SIDE
+    assert len(d.right_headlines) <= MAX_RETAINED_HEADLINES_PER_SIDE
+    assert [score for _, _, score in d.left_headlines] == sorted(
+        score for _, _, score in d.left_headlines
+    )
+
+
+def test_bounded_headlines_preserve_low_high_extremes_and_ties():
+    sample = _BoundedHeadlines(limit=6)
+    for idx, score in enumerate([0.0, 0.0, 0.5, -0.5, 0.0, 0.25, -0.75, 0.0]):
+        sample.add("Source", f"title-{idx}", score)
+
+    assert sample.count == 8
+    expected_mean = sum([0.0, 0.0, 0.5, -0.5, 0.0, 0.25, -0.75, 0.0]) / 8
+    assert abs(sample.mean - expected_mean) < 1e-12
+    # Lowest 3 by (score, insertion order) and highest 3, sorted ascending.
+    assert sample.headlines() == [
+        ("Source", "title-6", -0.75),
+        ("Source", "title-3", -0.5),
+        ("Source", "title-0", 0.0),
+        ("Source", "title-7", 0.0),
+        ("Source", "title-5", 0.25),
+        ("Source", "title-2", 0.5),
+    ]

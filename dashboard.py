@@ -935,12 +935,15 @@ def _sentiment_bg(score: float) -> str:
 
 
 def _framing_hl_list(
-    headlines: list[tuple[str, str, float]], limit: int = _MAX_HEADLINES
+    headlines: list[tuple[str, str, float]],
+    limit: int = _MAX_HEADLINES,
+    total_count: int | None = None,
 ) -> str:
     """Render a capped list of headline rows, sorted by sentiment."""
     by_score = sorted(headlines, key=lambda x: x[2])
     shown = _sample_extreme(by_score, limit)
-    remainder = len(headlines) - len(shown)
+    total = total_count if total_count else len(headlines)
+    remainder = total - len(shown)
 
     parts: list[str] = []
     for src, title, score in sorted(shown, key=lambda x: x[2]):
@@ -986,8 +989,10 @@ def _iter_framing_chunks(divergences: list) -> Iterator[str]:
             i,
         )
 
-        left_items = _framing_hl_list(d.left_headlines)
-        right_items = _framing_hl_list(d.right_headlines)
+        left_count = d.left_headline_count or len(d.left_headlines)
+        right_count = d.right_headline_count or len(d.right_headlines)
+        left_items = _framing_hl_list(d.left_headlines, total_count=left_count)
+        right_items = _framing_hl_list(d.right_headlines, total_count=right_count)
 
         yield f"""\
 <div class="framing-card">
@@ -999,8 +1004,8 @@ def _iter_framing_chunks(divergences: list) -> Iterator[str]:
   </div>
   <div class="framing-spectrum-wrap">
     <div class="framing-legend">
-      <span class="legend-item"><span class="legend-dot legend-left"></span> Left avg: {d.left_sentiment:+.2f} ({len(d.left_headlines)})</span>
-      <span class="legend-item"><span class="legend-dot legend-right"></span> Right avg: {d.right_sentiment:+.2f} ({len(d.right_headlines)})</span>
+      <span class="legend-item"><span class="legend-dot legend-left"></span> Left avg: {d.left_sentiment:+.2f} ({left_count})</span>
+      <span class="legend-item"><span class="legend-dot legend-right"></span> Right avg: {d.right_sentiment:+.2f} ({right_count})</span>
     </div>
     {spectrum}
   </div>

@@ -177,13 +177,16 @@ def iter_story_headlines(
     Dashboard story pages, silence detection, and framing analysis only need
     lightweight metadata, so iterating the cursor avoids materializing every
     row (and its potentially large summary) for stories with many headlines.
+    Legacy digest pseudo-sources are excluded so they cannot enter analysis.
     """
     cursor = conn.execute(
         """SELECT id, url, title, source, published_at,
                   first_seen, last_seen
-           FROM headlines WHERE story_id = ?
+           FROM headlines
+           WHERE story_id = ?
+             AND source NOT LIKE ? || '%'
            ORDER BY last_seen DESC, source""",
-        (story_id,),
+        (story_id, ARTIFACT_SOURCE_PREFIX),
     )
     yield from cursor
 
@@ -247,8 +250,10 @@ def refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
     """Recalculate metadata for a single story from its headlines."""
     rows = conn.execute(
         """SELECT title, source, published_at, first_seen, last_seen
-           FROM headlines WHERE story_id = ?""",
-        (story_id,),
+           FROM headlines
+           WHERE story_id = ?
+             AND source NOT LIKE ? || '%'""",
+        (story_id, ARTIFACT_SOURCE_PREFIX),
     ).fetchall()
 
     if not rows:
@@ -281,8 +286,9 @@ def refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
                           COUNT(*) AS recent_mentions
                    FROM headlines
                   WHERE story_id = ?
+                    AND source NOT LIKE ? || '%'
                     AND last_seen >= date(?, ? || ' days')""",
-        (story_id, today, "-7"),
+        (story_id, ARTIFACT_SOURCE_PREFIX, today, "-7"),
     ).fetchone()
     recent_source_count = int(recent_row["recent_source_count"] or 0)
     recent_mentions = int(recent_row["recent_mentions"] or 0)
@@ -322,8 +328,9 @@ def update_daily_snapshots(conn: sqlite3.Connection, today: str | None = None) -
         row = conn.execute(
             """SELECT COUNT(DISTINCT source) AS sc, COUNT(*) AS hc
                FROM headlines
-               WHERE story_id = ? AND last_seen = ?""",
-            (sid, today),
+               WHERE story_id = ? AND last_seen = ?
+                 AND source NOT LIKE ? || '%'""",
+            (sid, today, ARTIFACT_SOURCE_PREFIX),
         ).fetchone()
         if row and row["hc"] > 0:
             conn.execute(
@@ -362,13 +369,17 @@ def backfill_daily_snapshots(conn: sqlite3.Connection) -> int:
     conn.execute("DELETE FROM daily_snapshots")
 
     # Use published_at as the canonical date (falls back to first_seen)
-    rows = conn.execute("""SELECT h.story_id,
+    rows = conn.execute(
+        """SELECT h.story_id,
                   COALESCE(h.published_at, h.first_seen) AS day,
                   COUNT(DISTINCT h.source) AS sc, COUNT(*) AS hc
            FROM headlines h
            WHERE h.story_id IS NOT NULL
              AND COALESCE(h.published_at, h.first_seen) IS NOT NULL
-           GROUP BY h.story_id, day""").fetchall()
+             AND h.source NOT LIKE ? || '%'
+           GROUP BY h.story_id, day""",
+        (ARTIFACT_SOURCE_PREFIX,),
+    ).fetchall()
 
     count = 0
     for r in rows:
@@ -395,8 +406,10 @@ def backfill_daily_snapshots(conn: sqlite3.Connection) -> int:
         dates = conn.execute(
             """SELECT MIN(COALESCE(h.published_at, h.first_seen)) AS fs,
                       MAX(COALESCE(h.published_at, h.first_seen)) AS ls
-               FROM headlines h WHERE h.story_id = ?""",
-            (s["id"],),
+               FROM headlines h
+               WHERE h.story_id = ?
+                 AND h.source NOT LIKE ? || '%'""",
+            (s["id"], ARTIFACT_SOURCE_PREFIX),
         ).fetchone()
         updates: dict[str, Any] = {}
         if peak:
@@ -448,9 +461,13 @@ def update_statuses(
 _STORY_SELECT = """\
 SELECT s.*,
        (SELECT COUNT(DISTINCT h.source)
-        FROM headlines h WHERE h.story_id = s.id) AS source_count,
+        FROM headlines h
+        WHERE h.story_id = s.id
+          AND h.source NOT LIKE ? || '%') AS source_count,
        (SELECT COUNT(*)
-        FROM headlines h WHERE h.story_id = s.id) AS mention_count
+        FROM headlines h
+        WHERE h.story_id = s.id
+          AND h.source NOT LIKE ? || '%') AS mention_count
 FROM stories s"""
 
 
@@ -459,7 +476,7 @@ def get_top_stories(conn: sqlite3.Connection, limit: int = 30) -> list[sqlite3.R
         f"""{_STORY_SELECT}
             WHERE s.status IN ('active', 'fading')
             ORDER BY s.importance_score DESC LIMIT ?""",
-        (limit,),
+        (ARTIFACT_SOURCE_PREFIX, ARTIFACT_SOURCE_PREFIX, limit),
     ).fetchall()
 
 
@@ -472,12 +489,15 @@ def get_disappeared_stories(
               AND s.status IN ('fading', 'gone')
             ORDER BY s.peak_source_count DESC,
                      s.importance_score DESC""",
-        (min_peak_sources,),
+        (ARTIFACT_SOURCE_PREFIX, ARTIFACT_SOURCE_PREFIX, min_peak_sources),
     ).fetchall()
 
 
 def get_all_stories(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(f"{_STORY_SELECT} ORDER BY s.importance_score DESC").fetchall()
+    return conn.execute(
+        f"{_STORY_SELECT} ORDER BY s.importance_score DESC",
+        (ARTIFACT_SOURCE_PREFIX, ARTIFACT_SOURCE_PREFIX),
+    ).fetchall()
 
 
 def get_story_snapshots(

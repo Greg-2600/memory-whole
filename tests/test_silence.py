@@ -174,3 +174,29 @@ class TestSilenceDetection:
         assert len(gaps) == 2
         # Higher importance should come first
         assert gaps[0].importance_score >= gaps[1].importance_score
+
+    def test_artifact_pseudo_sources_excluded_from_analysis(self):
+        """Legacy digest pseudo-sources must not enter silence source lists."""
+        conn = _setup_db()
+        sid = _insert_story(conn, "artifact-left", "Artifact Left Story")
+        _insert_headline(conn, "http://a.com/1", "Story", "CNN Top Stories", sid)
+        _insert_headline(
+            conn,
+            "http://artifact.com/1",
+            "Digest artifact",
+            f"{db.ARTIFACT_SOURCE_PREFIX} - 2025-01-15",
+            sid,
+        )
+
+        db.refresh_story(conn, sid)
+        conn.execute("UPDATE stories SET status = 'active' WHERE id = ?", (sid,))
+        conn.commit()
+
+        gaps = detect_silence(
+            conn, min_sources_covering=1, lookback_days=30, reference_date="2025-01-15"
+        )
+        assert len(gaps) == 1
+        assert gaps[0].silent_side == "right"
+        assert gaps[0].left_sources == ["CNN Top Stories"]
+        assert gaps[0].right_sources == []
+        assert gaps[0].center_sources == []

@@ -6,6 +6,7 @@ import datetime as dt
 import html as html_mod
 import logging
 import math
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -89,6 +90,70 @@ _NUMBER_OPTIONS: tuple[tuple[str, str, float, float | None, bool], ...] = (
     ("framing", "min_divergence", 0.0, 2.0, False),
 )
 _DESTINATION_SECTIONS: tuple[str, ...] = ("alerts", "digest")
+_SMTP_FIELDS: tuple[str, ...] = (
+    "smtp_host",
+    "smtp_user",
+    "smtp_from",
+    "smtp_to",
+)
+_SMTP_HOST_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_SMTP_LOCAL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+
+def _is_valid_smtp_host(value: str) -> bool:
+    """Return True for a hostname or IPv4 literal without invalid characters."""
+    if not value or len(value) > 253 or _has_control_chars(value):
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    labels = value.split(".")
+    return all(_SMTP_HOST_LABEL_RE.fullmatch(label) for label in labels)
+
+
+def _is_valid_smtp_email(value: str) -> bool:
+    """Return True for a plain addr-spec email address (no display name)."""
+    if not value or _has_control_chars(value):
+        return False
+    if any(ch.isspace() for ch in value) or value.count("@") != 1:
+        return False
+    local, domain = value.rsplit("@", 1)
+    if not local or not domain or "." not in domain:
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    return bool(_SMTP_LOCAL_RE.fullmatch(local)) and _is_valid_smtp_host(domain)
+
+
+def _smtp_errors(block: Mapping[str, Any]) -> list[str]:
+    """Return validation errors for digest SMTP fields without echoing secrets."""
+    errors: list[str] = []
+    for key in _SMTP_FIELDS:
+        if key not in block:
+            continue
+        value = block[key]
+        if not isinstance(value, str):
+            errors.append(
+                f"Config 'digest.{key}' must be a string "
+                f"(got {type(value).__name__})"
+            )
+            continue
+        if not value:
+            continue
+        if _has_control_chars(value):
+            errors.append(f"Config 'digest.{key}' must not contain control characters")
+            continue
+        if any(ch.isspace() for ch in value):
+            errors.append(f"Config 'digest.{key}' must not contain whitespace")
+            continue
+        if key == "smtp_host" and not _is_valid_smtp_host(value):
+            errors.append("Config 'digest.smtp_host' must be a valid hostname")
+        elif key in ("smtp_from", "smtp_to") and not _is_valid_smtp_email(value):
+            errors.append(f"Config 'digest.{key}' must be a valid email address")
+    return errors
 
 
 def config_section_errors(config: Mapping[str, Any]) -> list[str]:
@@ -198,6 +263,10 @@ def config_value_errors(config: Mapping[str, Any]) -> list[str]:
                         errors.append(
                             f"Config '{section}.webhook_url' must be an http(s) URL"
                         )
+
+    digest = sections.get("digest")
+    if digest is not None:
+        errors.extend(_smtp_errors(digest))
 
     return errors
 

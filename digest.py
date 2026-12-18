@@ -14,6 +14,7 @@ Delivery channels:
 
 from __future__ import annotations
 
+import email.errors
 import email.mime.multipart
 import email.mime.text
 import logging
@@ -110,19 +111,25 @@ def _send_email(
     if not all([smtp_host, smtp_user, smtp_pass, smtp_from, smtp_to]):
         return False
 
-    msg = email.mime.multipart.MIMEMultipart()
-    msg["From"] = smtp_from
-    msg["To"] = smtp_to
-    msg["Subject"] = subject
-    msg.attach(email.mime.text.MIMEText(body, "plain", "utf-8"))
-
     try:
+        msg = email.mime.multipart.MIMEMultipart()
+        msg["From"] = smtp_from
+        msg["To"] = smtp_to
+        msg["Subject"] = subject
+        msg.attach(email.mime.text.MIMEText(body, "plain", "utf-8"))
+        payload = msg.as_string()
+
         with smtplib.SMTP(smtp_host, int(smtp_port), timeout=15) as server:
             server.starttls()
             server.login(smtp_user, smtp_pass)
-            server.sendmail(smtp_from, [smtp_to], msg.as_string())
+            server.sendmail(smtp_from, [smtp_to], payload)
         return True
-    except (smtplib.SMTPException, OSError) as exc:
+    except (
+        smtplib.SMTPException,
+        OSError,
+        ValueError,
+        email.errors.HeaderParseError,
+    ) as exc:
         log.warning("Email send failed: %s", exc)
         return False
 

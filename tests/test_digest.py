@@ -1,5 +1,6 @@
 """Tests for daily digest generation."""
 
+import logging
 import smtplib
 import sqlite3
 from email import message_from_string
@@ -188,6 +189,9 @@ class TestRunDigest:
             ({"smtp_port": 65536}, "digest.smtp_port"),
             ({"ntfy_topic": "https://evil.example/topic"}, "digest.ntfy_topic"),
             ({"ntfy_topic": "bad topic"}, "digest.ntfy_topic"),
+            ({"smtp_host": "smtp.example.com\nX: 1"}, "digest.smtp_host"),
+            ({"smtp_from": "not-an-email"}, "digest.smtp_from"),
+            ({"smtp_to": "to@example.com\r\nBcc: x@example.com"}, "digest.smtp_to"),
         ):
             results = fetcher.validate_feeds(
                 {
@@ -247,6 +251,29 @@ class TestRunDigest:
         assert run_digest(conn, config, output_dir=str(tmp_path)) is True
         mock_send_email.assert_not_called()
         mock_smtp.assert_not_called()
+
+    @patch("digest.smtplib.SMTP")
+    def test_malformed_smtp_header_does_not_abort_digest(
+        self, mock_smtp, tmp_path, caplog
+    ):
+        conn = _setup_db()
+        _populate_stories(conn)
+        config = {
+            "digest": {
+                "enabled": True,
+                "smtp_host": "smtp.example.com",
+                "smtp_port": 587,
+                "smtp_user": "user",
+                "smtp_pass": "password",
+                "smtp_from": "from@example.com\r\nBcc: evil@example.com",
+                "smtp_to": "to@example.com",
+            }
+        }
+        with caplog.at_level(logging.WARNING):
+            assert run_digest(conn, config, output_dir=str(tmp_path)) is True
+        mock_smtp.assert_not_called()
+        assert "Email send failed" in caplog.text
+        assert len(list(tmp_path.glob("digest-*.txt"))) == 1
 
 
 class TestSendEmail:
@@ -357,3 +384,58 @@ class TestSendEmail:
         assert result is False
         server.login.assert_called_once_with("user", "wrong")
         server.sendmail.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("smtp_from", "from@example.com\r\nBcc: evil@example.com"),
+            ("smtp_to", "to@example.com\nBcc: evil@example.com"),
+            ("subject", "Digest\r\nBcc: evil@example.com"),
+        ],
+    )
+    @patch("digest.smtplib.SMTP")
+    def test_header_value_error_returns_false_and_warns(
+        self, mock_smtp, field, value, caplog
+    ):
+        kwargs = {
+            "subject": "Test Subject",
+            "body": "Test body",
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 587,
+            "smtp_user": "user",
+            "smtp_pass": "password",
+            "smtp_from": "from@example.com",
+            "smtp_to": "to@example.com",
+        }
+        kwargs[field] = value
+
+        with caplog.at_level(logging.WARNING):
+            assert _send_email(**kwargs) is False
+        mock_smtp.assert_not_called()
+        assert "Email send failed" in caplog.text
+
+    @patch("digest.smtplib.SMTP")
+    @patch(
+        "digest.email.mime.multipart.MIMEMultipart",
+        side_effect=ValueError("invalid header"),
+    )
+    def test_header_value_error_from_construction_returns_false(
+        self, mock_message, mock_smtp, caplog
+    ):
+        with caplog.at_level(logging.WARNING):
+            assert (
+                _send_email(
+                    subject="Test Subject",
+                    body="Test body",
+                    smtp_host="smtp.example.com",
+                    smtp_port=587,
+                    smtp_user="user",
+                    smtp_pass="password",
+                    smtp_from="from@example.com",
+                    smtp_to="to@example.com",
+                )
+                is False
+            )
+        mock_message.assert_called_once_with()
+        mock_smtp.assert_not_called()
+        assert "Email send failed" in caplog.text

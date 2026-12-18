@@ -355,6 +355,57 @@ class TestValidateFeeds(unittest.TestCase):
         results = fetcher.validate_feeds({})
         self.assertEqual(results, [])
 
+    def test_non_mapping_feed_entry_is_error(self) -> None:
+        """A non-mapping feed entry is reported instead of crashing at .get."""
+        for entry in ("https://example.com/rss", None, 123, ["name", "url"]):
+            with self.subTest(entry=entry):
+                results = fetcher.validate_feeds({"feeds": [entry]})
+                self.assertEqual(len(results), 1)
+                self.assertFalse(results[0].ok)
+                self.assertTrue(any("mapping" in e.lower() for e in results[0].errors))
+
+    def test_non_mapping_config_sections_are_errors(self) -> None:
+        """Null/list/scalar top-level sections fail validation cleanly."""
+        invalid_values = (None, [], "disabled", 123)
+        for section in ("settings", "silence", "framing", "alerts", "digest"):
+            for value in invalid_values:
+                with self.subTest(section=section, value=value):
+                    config = {
+                        "feeds": [
+                            {"name": "Feed", "url": "https://example.com/rss"},
+                        ],
+                        section: value,
+                    }
+                    results = fetcher.validate_feeds(config)
+                    errors = [e for r in results for e in r.errors]
+                    self.assertTrue(
+                        any(section in e and "mapping" in e for e in errors),
+                        errors,
+                    )
+
+    def test_non_list_feeds_is_error(self) -> None:
+        """A non-list feeds value is reported instead of crashing enumerate."""
+        for feeds in (None, "https://example.com/rss", {"name": "Feed"}):
+            with self.subTest(feeds=feeds):
+                results = fetcher.validate_feeds({"feeds": feeds})
+                self.assertEqual(len(results), 1)
+                self.assertFalse(results[0].ok)
+                self.assertTrue(any("list" in e.lower() for e in results[0].errors))
+
+    def test_non_mapping_entry_does_not_mask_other_feeds(self) -> None:
+        """A bad entry does not prevent validating following valid entries."""
+        config = {
+            "feeds": [
+                "bad-entry",
+                {"name": "Good", "url": "https://example.com/rss"},
+            ]
+        }
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 2)
+        self.assertFalse(results[0].ok)
+        self.assertTrue(results[1].ok)
+        self.assertEqual(results[1].name, "Good")
+
 
 if __name__ == "__main__":
     unittest.main()

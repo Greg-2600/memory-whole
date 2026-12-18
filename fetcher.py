@@ -6,6 +6,7 @@ import datetime as dt
 import html as html_mod
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -57,14 +58,51 @@ class FeedValidationResult:
         return len(self.errors) == 0
 
 
+CONFIG_SECTIONS: tuple[str, ...] = (
+    "settings",
+    "silence",
+    "framing",
+    "alerts",
+    "digest",
+)
+
+
+def config_section_errors(config: Mapping[str, Any]) -> list[str]:
+    """Return errors for top-level config sections that are not mappings."""
+    errors: list[str] = []
+    for section in CONFIG_SECTIONS:
+        if section in config and not isinstance(config[section], Mapping):
+            errors.append(
+                f"Config section '{section}' must be a mapping "
+                f"(got {type(config[section]).__name__})"
+            )
+    return errors
+
+
 def validate_feeds(config: dict[str, Any]) -> list[FeedValidationResult]:
     """Validate all feed entries in *config* and return results.
 
-    Checks: required fields, URL format, duplicate names/URLs,
-    valid lean values.
+    Checks: config section shapes, feed entry shapes, required fields,
+    URL format, duplicate names/URLs, valid lean values.
     """
-    feeds = config.get("feeds", [])
     results: list[FeedValidationResult] = []
+    section_errors = config_section_errors(config)
+    if section_errors:
+        results.append(
+            FeedValidationResult(name="config", url="", errors=section_errors)
+        )
+
+    feeds = config.get("feeds", [])
+    if not isinstance(feeds, list):
+        results.append(
+            FeedValidationResult(
+                name="config",
+                url="",
+                errors=["Config 'feeds' must be a list of feed mappings"],
+            )
+        )
+        return results
+
     seen_names: set[str] = set()
     seen_urls: set[str] = set()
     valid_leans = {
@@ -77,6 +115,18 @@ def validate_feeds(config: dict[str, Any]) -> list[FeedValidationResult]:
     }
 
     for i, entry in enumerate(feeds):
+        if not isinstance(entry, Mapping):
+            results.append(
+                FeedValidationResult(
+                    name=f"feed[{i}]",
+                    url="",
+                    errors=[
+                        f"Feed entry must be a mapping (got {type(entry).__name__})"
+                    ],
+                )
+            )
+            continue
+
         name = str(entry.get("name", "")).strip()
         url = str(entry.get("url", "")).strip()
         lean = str(entry.get("lean", "")).strip().lower()

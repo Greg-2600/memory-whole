@@ -2,14 +2,15 @@
 
 import datetime as dt
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
 import weakref
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from rss_reader import (
     backpopulate_daily,
@@ -117,6 +118,53 @@ settings:
 
             with self.assertRaises(ValueError):
                 load_config(config_path)
+
+    def test_load_config_rejects_non_mapping_sections(self) -> None:
+        """Invalid section shapes fail with a clear ValueError, not AttributeError."""
+        bad_sections = {
+            "settings": "null",
+            "silence": "[]",
+            "framing": "false",
+            "alerts": "disabled",
+            "digest": "123",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            for section, value in bad_sections.items():
+                with self.subTest(section=section):
+                    config_path.write_text(
+                        "feeds:\n"
+                        "  - name: Example\n"
+                        "    url: https://example.com/rss\n"
+                        f"{section}: {value}\n",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(ValueError) as ctx:
+                        load_config(config_path)
+                    self.assertIn(section, str(ctx.exception))
+                    self.assertIn("mapping", str(ctx.exception))
+
+    def test_load_config_rejects_non_mapping_feed_entries(self) -> None:
+        """Each feed entry must be a mapping before validation calls entry.get."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            config_path.write_text(
+                "feeds:\n" "  - https://example.com/rss\n" "  - 123\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_config(config_path)
+            self.assertIn("mapping", str(ctx.exception))
+
+    def test_load_config_rejects_non_mapping_root(self) -> None:
+        """A YAML document whose root is not a mapping is rejected cleanly."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "feeds.yaml"
+            config_path.write_text("- not-a-mapping\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                load_config(config_path)
+            self.assertIn("root", str(ctx.exception))
+            self.assertIn("mapping", str(ctx.exception))
 
 
 class TestMarkdown(unittest.TestCase):
@@ -419,6 +467,185 @@ class TestBackpopulateDaily(unittest.TestCase):
             rendered["2026-02-20"], ["Late Story", "Middle Story", "Early Story"]
         )
         self.assertEqual(rendered["2026-02-21"], ["Next Day Story"])
+
+
+class TestCliErrors(unittest.TestCase):
+    """Tests for clean CLI failure handling in main."""
+
+    def _write_config(self, root: Path, content: str) -> Path:
+        path = root / "feeds.yaml"
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_main_aborts_on_feed_validation_errors(self) -> None:
+        """Invalid feed config exits non-zero without fetching any feed."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config_path = self._write_config(
+                root,
+                "feeds:\n" "  - name: Bad Feed\n" "    url: ftp://example.com/rss\n",
+            )
+            output_dir = root / "output"
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.fetcher.fetch_all_feeds") as mock_fetch,
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+
+            self.assertEqual(ctx.exception.code, 1)
+            mock_fetch.assert_not_called()
+            self.assertIn("ERROR", stdout.getvalue())
+            self.assertIn("scheme", stdout.getvalue())
+            self.assertIn("validation failed", stderr.getvalue())
+
+    def test_main_reports_missing_config(self) -> None:
+        """A missing config file exits non-zero with a clear message."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing = Path(tmp_dir) / "missing.yaml"
+            stderr = io.StringIO()
+            argv = ["rss_reader.py", "--config", str(missing)]
+            with (
+                patch.object(sys, "argv", argv),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("not found", stderr.getvalue().lower())
+
+    def test_main_reports_malformed_yaml(self) -> None:
+        """Malformed YAML exits cleanly instead of raising a traceback."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config_path = self._write_config(root, "feeds: [unterminated\n")
+            stderr = io.StringIO()
+            argv = ["rss_reader.py", "--config", str(config_path)]
+            with (
+                patch.object(sys, "argv", argv),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("yaml", stderr.getvalue().lower())
+
+    def test_main_reports_invalid_config_shape(self) -> None:
+        """Invalid config section shapes exit cleanly with a clear message."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config_path = self._write_config(
+                root,
+                "feeds:\n"
+                "  - name: Example\n"
+                "    url: https://example.com/rss\n"
+                "settings: null\n",
+            )
+            stderr = io.StringIO()
+            argv = ["rss_reader.py", "--config", str(config_path)]
+            with (
+                patch.object(sys, "argv", argv),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("settings", stderr.getvalue())
+            self.assertIn("mapping", stderr.getvalue())
+
+    def test_main_reports_sqlite_error_and_closes_connection(self) -> None:
+        """SQLite failures exit cleanly and close the DB connection."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config_path = self._write_config(
+                root,
+                "feeds:\n" "  - name: Example\n" "    url: https://example.com/rss\n",
+            )
+            output_dir = root / "output"
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--dashboard-only",
+            ]
+            fake_conn = MagicMock()
+            stderr = io.StringIO()
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.db_mod.connect", return_value=fake_conn),
+                patch(
+                    "rss_reader.db_mod.init_db",
+                    side_effect=sqlite3.OperationalError("database is locked"),
+                ),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("database is locked", stderr.getvalue())
+            self.assertIn("sqlite", stderr.getvalue().lower())
+            fake_conn.close.assert_called_once()
+
+    def test_main_reports_os_error_and_closes_connection(self) -> None:
+        """OS failures during the pipeline exit cleanly and close the DB."""
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            config_path = self._write_config(
+                root,
+                "feeds:\n" "  - name: Example\n" "    url: https://example.com/rss\n",
+            )
+            output_dir = root / "output"
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--dashboard-only",
+            ]
+            fake_conn = MagicMock()
+            stderr = io.StringIO()
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.db_mod.connect", return_value=fake_conn),
+                patch("rss_reader.db_mod.init_db"),
+                patch(
+                    "rss_reader.dashboard.generate",
+                    side_effect=OSError("disk full"),
+                ),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                rss_reader.main()
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("disk full", stderr.getvalue())
+            self.assertIn("os error", stderr.getvalue().lower())
+            fake_conn.close.assert_called_once()
 
 
 class TestImportMarkdown(unittest.TestCase):

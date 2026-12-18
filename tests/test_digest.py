@@ -1,11 +1,15 @@
 """Tests for daily digest generation."""
 
+import smtplib
 import sqlite3
-from unittest.mock import patch
+from email import message_from_string
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 import db
 from alerts import init_alert_tables
-from digest import _build_digest_text, run_digest
+from digest import _build_digest_text, _send_email, run_digest
 
 
 def _setup_db() -> sqlite3.Connection:
@@ -162,3 +166,161 @@ class TestRunDigest:
         mock_ntfy.assert_called_once()
         # Check topic was passed
         assert mock_ntfy.call_args[0][0] == "test-digest"
+
+    @patch("digest._send_email", return_value=True)
+    def test_calls_send_email_when_smtp_configured(self, mock_send_email, tmp_path):
+        conn = _setup_db()
+        _populate_stories(conn)
+        config = {
+            "digest": {
+                "enabled": True,
+                "smtp_host": "smtp.example.com",
+                "smtp_port": 2525,
+                "smtp_user": "user",
+                "smtp_pass": "password",
+                "smtp_from": "from@example.com",
+                "smtp_to": "to@example.com",
+            }
+        }
+        assert run_digest(conn, config, output_dir=str(tmp_path)) is True
+        mock_send_email.assert_called_once()
+        kwargs = mock_send_email.call_args.kwargs
+        assert kwargs["smtp_host"] == "smtp.example.com"
+        assert kwargs["smtp_port"] == 2525
+        assert kwargs["smtp_user"] == "user"
+        assert kwargs["smtp_pass"] == "password"
+        assert kwargs["smtp_from"] == "from@example.com"
+        assert kwargs["smtp_to"] == "to@example.com"
+        assert "Memory Whole Digest" in kwargs["subject"]
+        assert "Memory Whole" in kwargs["body"]
+
+    @patch("digest._send_email")
+    @patch("digest.smtplib.SMTP")
+    def test_disabled_smtp_config_skips_email(
+        self, mock_smtp, mock_send_email, tmp_path
+    ):
+        conn = _setup_db()
+        _populate_stories(conn)
+        config = {
+            "digest": {
+                "enabled": True,
+                "smtp_host": "",
+                "smtp_user": "user",
+                "smtp_pass": "password",
+                "smtp_from": "from@example.com",
+                "smtp_to": "to@example.com",
+            }
+        }
+        assert run_digest(conn, config, output_dir=str(tmp_path)) is True
+        mock_send_email.assert_not_called()
+        mock_smtp.assert_not_called()
+
+
+class TestSendEmail:
+    @patch("digest.smtplib.SMTP")
+    def test_success_uses_starttls_login_and_sendmail(self, mock_smtp):
+        server = MagicMock()
+        mock_smtp.return_value.__enter__.return_value = server
+
+        result = _send_email(
+            subject="Test Subject",
+            body="Test body",
+            smtp_host="smtp.example.com",
+            smtp_port=587,
+            smtp_user="user",
+            smtp_pass="password",
+            smtp_from="from@example.com",
+            smtp_to="to@example.com",
+        )
+
+        assert result is True
+        mock_smtp.assert_called_once_with("smtp.example.com", 587, timeout=15)
+        server.starttls.assert_called_once_with()
+        server.login.assert_called_once_with("user", "password")
+        server.sendmail.assert_called_once()
+        args = server.sendmail.call_args.args
+        assert args[0] == "from@example.com"
+        assert args[1] == ["to@example.com"]
+        message = args[2]
+        assert "From: from@example.com" in message
+        assert "To: to@example.com" in message
+        assert "Subject: Test Subject" in message
+        parsed = message_from_string(message)
+        body_part = parsed.get_payload()[0]
+        assert body_part.get_payload(decode=True).decode("utf-8") == "Test body"
+        mock_smtp.return_value.__exit__.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "missing_field",
+        [
+            "smtp_host",
+            "smtp_user",
+            "smtp_pass",
+            "smtp_from",
+            "smtp_to",
+        ],
+    )
+    @patch("digest.smtplib.SMTP")
+    def test_missing_required_config_returns_false_without_connecting(
+        self, mock_smtp, missing_field
+    ):
+        config = {
+            "subject": "Test Subject",
+            "body": "Test body",
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 587,
+            "smtp_user": "user",
+            "smtp_pass": "password",
+            "smtp_from": "from@example.com",
+            "smtp_to": "to@example.com",
+        }
+        config[missing_field] = ""
+
+        assert _send_email(**config) is False
+        mock_smtp.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            smtplib.SMTPException("smtp failure"),
+            OSError("network failure"),
+        ],
+    )
+    @patch("digest.smtplib.SMTP")
+    def test_smtp_failure_returns_false(self, mock_smtp, error):
+        mock_smtp.side_effect = error
+
+        result = _send_email(
+            subject="Test Subject",
+            body="Test body",
+            smtp_host="smtp.example.com",
+            smtp_port=587,
+            smtp_user="user",
+            smtp_pass="password",
+            smtp_from="from@example.com",
+            smtp_to="to@example.com",
+        )
+
+        assert result is False
+        mock_smtp.assert_called_once_with("smtp.example.com", 587, timeout=15)
+
+    @patch("digest.smtplib.SMTP")
+    def test_login_failure_returns_false(self, mock_smtp):
+        server = MagicMock()
+        server.login.side_effect = smtplib.SMTPAuthenticationError(535, b"denied")
+        mock_smtp.return_value.__enter__.return_value = server
+
+        result = _send_email(
+            subject="Test Subject",
+            body="Test body",
+            smtp_host="smtp.example.com",
+            smtp_port=587,
+            smtp_user="user",
+            smtp_pass="wrong",
+            smtp_from="from@example.com",
+            smtp_to="to@example.com",
+        )
+
+        assert result is False
+        server.login.assert_called_once_with("user", "wrong")
+        server.sendmail.assert_not_called()

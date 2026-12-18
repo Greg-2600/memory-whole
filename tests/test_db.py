@@ -664,5 +664,269 @@ class TestArtifactSourceFiltering(unittest.TestCase):
         conn.close()
 
 
+class TestDailySnapshots(unittest.TestCase):
+    """Tests for daily snapshot maintenance and backfilling."""
+
+    def _story_with_headlines(
+        self,
+        conn,
+        *,
+        slug: str,
+        headlines: list[tuple[str, str, str, str | None]],
+    ) -> int:
+        """Create a story and attach (url, source, last_seen, published_at)."""
+        sid = db.create_story(
+            conn,
+            slug=slug,
+            title=f"Story {slug}",
+            first_seen="2026-03-20",
+            last_seen="2026-03-27",
+        )
+        for i, (source, first_seen, last_seen, published_at) in enumerate(headlines):
+            url = f"http://example.com/{slug}/{i}"
+            db.upsert_headline(
+                conn,
+                url=url,
+                title=f"{slug} headline {i}",
+                source=source,
+                published_at=published_at,
+                first_seen=first_seen,
+                last_seen=last_seen,
+            )
+            hid = conn.execute(
+                "SELECT id FROM headlines WHERE url = ?", (url,)
+            ).fetchone()["id"]
+            db.assign_headline_to_story(conn, hid, sid)
+        conn.commit()
+        return sid
+
+    def test_update_daily_snapshots_writes_today_counts_and_peak(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="today",
+            headlines=[
+                ("Source A", "2026-03-27", "2026-03-27", "2026-03-27"),
+                ("Source A", "2026-03-27", "2026-03-27", "2026-03-27"),
+                ("Source B", "2026-03-27", "2026-03-27", "2026-03-27"),
+                # Older headline should not be counted in today's snapshot.
+                ("Source C", "2026-03-26", "2026-03-26", "2026-03-26"),
+            ],
+        )
+
+        db.update_daily_snapshots(conn, today="2026-03-27")
+        conn.commit()
+
+        snap = conn.execute(
+            "SELECT date, source_count, headline_count FROM daily_snapshots WHERE story_id = ?",
+            (sid,),
+        ).fetchone()
+        self.assertEqual(snap["date"], "2026-03-27")
+        self.assertEqual(snap["source_count"], 2)
+        self.assertEqual(snap["headline_count"], 3)
+
+        story = conn.execute(
+            "SELECT peak_date, peak_source_count FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["peak_date"], "2026-03-27")
+        self.assertEqual(story["peak_source_count"], 2)
+        conn.close()
+
+    def test_update_daily_snapshots_upserts_existing_row(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="upsert",
+            headlines=[
+                ("Source A", "2026-03-27", "2026-03-27", "2026-03-27"),
+            ],
+        )
+        conn.execute(
+            """INSERT INTO daily_snapshots
+                   (story_id, date, source_count, headline_count)
+               VALUES (?, '2026-03-27', 9, 9)""",
+            (sid,),
+        )
+        conn.commit()
+
+        db.update_daily_snapshots(conn, today="2026-03-27")
+        conn.commit()
+
+        rows = conn.execute(
+            "SELECT date, source_count, headline_count FROM daily_snapshots WHERE story_id = ?",
+            (sid,),
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_count"], 1)
+        self.assertEqual(rows[0]["headline_count"], 1)
+
+        story = conn.execute(
+            "SELECT peak_date, peak_source_count FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["peak_date"], "2026-03-27")
+        self.assertEqual(story["peak_source_count"], 1)
+        conn.close()
+
+    def test_update_daily_snapshots_keeps_highest_peak(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="peak",
+            headlines=[
+                ("Source A", "2026-03-27", "2026-03-27", "2026-03-27"),
+            ],
+        )
+        # A prior day had more sources, so it should remain the peak even
+        # after today's snapshot is written.
+        conn.execute(
+            """INSERT INTO daily_snapshots
+                   (story_id, date, source_count, headline_count)
+               VALUES (?, '2026-03-25', 4, 5)""",
+            (sid,),
+        )
+        conn.commit()
+
+        db.update_daily_snapshots(conn, today="2026-03-27")
+        conn.commit()
+
+        story = conn.execute(
+            "SELECT peak_date, peak_source_count FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["peak_date"], "2026-03-25")
+        self.assertEqual(story["peak_source_count"], 4)
+        self.assertEqual(
+            conn.execute(
+                "SELECT COUNT(*) FROM daily_snapshots WHERE story_id = ?", (sid,)
+            ).fetchone()[0],
+            2,
+        )
+        conn.close()
+
+    def test_update_daily_snapshots_skips_day_without_headlines(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="empty-day",
+            headlines=[
+                ("Source A", "2026-03-26", "2026-03-26", "2026-03-26"),
+            ],
+        )
+
+        db.update_daily_snapshots(conn, today="2026-03-27")
+        conn.commit()
+
+        self.assertEqual(
+            conn.execute(
+                "SELECT COUNT(*) FROM daily_snapshots WHERE story_id = ?", (sid,)
+            ).fetchone()[0],
+            0,
+        )
+        conn.close()
+
+    def test_backfill_daily_snapshots_groups_by_published_date(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="backfill",
+            headlines=[
+                # Two headlines from distinct sources on the same published date.
+                ("Source A", "2026-03-20", "2026-03-27", "2026-03-20"),
+                ("Source B", "2026-03-20", "2026-03-27", "2026-03-20"),
+                # Duplicate source same date counts once in source_count.
+                ("Source B", "2026-03-20", "2026-03-27", "2026-03-20"),
+                ("Source A", "2026-03-22", "2026-03-27", "2026-03-22"),
+                # Missing published_at falls back to first_seen.
+                ("Source C", "2026-03-25", "2026-03-27", None),
+            ],
+        )
+
+        written = db.backfill_daily_snapshots(conn)
+
+        self.assertEqual(written, 3)
+        rows = conn.execute(
+            """SELECT date, source_count, headline_count
+               FROM daily_snapshots WHERE story_id = ? ORDER BY date""",
+            (sid,),
+        ).fetchall()
+        self.assertEqual(
+            [(r["date"], r["source_count"], r["headline_count"]) for r in rows],
+            [
+                ("2026-03-20", 2, 3),
+                ("2026-03-22", 1, 1),
+                ("2026-03-25", 1, 1),
+            ],
+        )
+
+        story = conn.execute(
+            """SELECT first_seen, last_seen, peak_date, peak_source_count
+               FROM stories WHERE id = ?""",
+            (sid,),
+        ).fetchone()
+        self.assertEqual(story["first_seen"], "2026-03-20")
+        self.assertEqual(story["last_seen"], "2026-03-25")
+        self.assertEqual(story["peak_date"], "2026-03-20")
+        self.assertEqual(story["peak_source_count"], 2)
+        conn.close()
+
+    def test_backfill_daily_snapshots_replaces_existing_snapshots(self) -> None:
+        conn = _make_conn()
+        sid = self._story_with_headlines(
+            conn,
+            slug="rebuild",
+            headlines=[
+                ("Source A", "2026-03-21", "2026-03-27", "2026-03-21"),
+                ("Source B", "2026-03-24", "2026-03-27", "2026-03-24"),
+                ("Source C", "2026-03-24", "2026-03-27", "2026-03-24"),
+            ],
+        )
+        # Stale snapshot should be removed by the rebuild.
+        conn.execute(
+            """INSERT INTO daily_snapshots
+                   (story_id, date, source_count, headline_count)
+               VALUES (?, '2026-01-01', 7, 7)""",
+            (sid,),
+        )
+        conn.commit()
+
+        written = db.backfill_daily_snapshots(conn)
+
+        self.assertEqual(written, 2)
+        dates = [
+            r["date"]
+            for r in conn.execute(
+                "SELECT date FROM daily_snapshots WHERE story_id = ? ORDER BY date",
+                (sid,),
+            ).fetchall()
+        ]
+        self.assertEqual(dates, ["2026-03-21", "2026-03-24"])
+        story = conn.execute(
+            "SELECT peak_date, peak_source_count FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["peak_date"], "2026-03-24")
+        self.assertEqual(story["peak_source_count"], 2)
+        conn.close()
+
+    def test_backfill_daily_snapshots_ignores_unassigned_headlines(self) -> None:
+        conn = _make_conn()
+        db.upsert_headline(
+            conn,
+            url="http://example.com/unassigned",
+            title="Unassigned",
+            source="Source A",
+            published_at="2026-03-27",
+            first_seen="2026-03-27",
+            last_seen="2026-03-27",
+        )
+        conn.commit()
+
+        written = db.backfill_daily_snapshots(conn)
+
+        self.assertEqual(written, 0)
+        self.assertEqual(
+            conn.execute("SELECT COUNT(*) FROM daily_snapshots").fetchone()[0], 0
+        )
+        conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

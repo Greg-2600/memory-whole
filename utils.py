@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -19,6 +20,22 @@ def slugify(value: str) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", value)
     value = re.sub(r"-+", "-", value).strip("-")
     return value or "item"
+
+
+def safe_http_url(value: Any, fallback: str = "#") -> str:
+    """Return *value* only when it is an http(s) URL, otherwise *fallback*."""
+    if not isinstance(value, str):
+        return fallback
+    candidate = value.strip()
+    if not candidate or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        return fallback
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return fallback
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return fallback
+    return candidate
 
 
 def strip_html(value: str) -> str:

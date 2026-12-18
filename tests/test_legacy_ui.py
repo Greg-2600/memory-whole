@@ -161,12 +161,121 @@ def test_write_review_ui_serializes_cluster_data_and_renders_cards(
     assert '\\"quotes\\"' in raw_json
 
     review_html = (out / "review.html").read_text(encoding="utf-8")
-    assert "${c.rep_title}</h3>" in review_html
-    assert "c.sources.join(', ')" in review_html
-    assert "Score: ${c.score.toFixed(3)}" in review_html
-    assert "it.link" in review_html
+    assert "heading.textContent = c.rep_title || ''" in review_html
+    assert "(c.sources||[]).join(', ')" in review_html
+    assert "Number(c.score||0).toFixed(3)" in review_html
+    assert "a.href = safeUrl(it.link)" in review_html
     # Cluster content is loaded from JSON rather than interpolated into HTML.
     assert cluster["rep_title"] not in review_html
+
+
+def test_write_calendar_html_escapes_script_breakout_and_sanitizes_links(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "calendar_out"
+    cluster = {
+        "label": "Crafted",
+        "rep_title": "Crafted </script><script>alert(1)</script>",
+        "score": 5.0,
+        "mentions": 1,
+        "sources": ["Feed <A>"],
+        "start": dt.date(2026, 2, 18),
+        "end": dt.date(2026, 2, 18),
+        "items": [
+            {
+                "title": "JS link",
+                "link": "javascript:alert(1)",
+                "feed": "Feed",
+                "date": "2026-02-18",
+            },
+            {
+                "title": "Mixed case JS link",
+                "link": "JaVaScRiPt:alert(1)",
+                "feed": "Feed",
+                "date": "2026-02-18",
+            },
+            {
+                "title": "Data link",
+                "link": "data:text/html,<script>alert(1)</script>",
+                "feed": "Feed",
+                "date": "2026-02-18",
+            },
+            {
+                "title": "Safe link\u2028separator",
+                "link": "https://example.com/safe?a=1&b=2",
+                "feed": "Feed",
+                "date": "2026-02-18",
+            },
+        ],
+    }
+
+    legacy_ui.write_calendar_html([cluster], out, window_days=None)
+
+    calendar = (out / "calendar.html").read_text(encoding="utf-8")
+    # Only the three real script elements may close with </script>.
+    assert calendar.count("</script>") == 3
+    assert (
+        "\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e"
+        in calendar
+    )
+    assert "\u2028" not in calendar
+    assert "\\u2028" in calendar
+
+    event = (out / "calendar_event_crafted.html").read_text(encoding="utf-8")
+    assert 'href="javascript:' not in event
+    assert 'href="data:' not in event
+    assert 'href="https://example.com/safe?a=1&amp;b=2"' in event
+
+
+def test_write_review_ui_escapes_feed_content_and_sanitizes_links(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "review_out"
+    cluster = _sample_cluster()
+    cluster["rep_title"] = "XSS <img src=x onerror=alert(1)>"
+    cluster["sources"] = ["<script>alert(2)</script>", "Feed B"]
+    cluster["items"] = [
+        {
+            "title": "<img src=x onerror=alert(3)>",
+            "link": "javascript:alert(4)",
+            "feed": "Feed <script>alert(5)</script>",
+            "date": "2026-02-18",
+        },
+        {
+            "title": "Mixed case",
+            "link": "JaVaScRiPt:alert(6)",
+            "feed": "Feed B",
+            "date": "2026-02-18",
+        },
+        {
+            "title": "Safe",
+            "link": "https://example.com/ok",
+            "feed": "Feed B",
+            "date": "2026-02-18",
+        },
+    ]
+
+    legacy_ui.write_review_ui([cluster], out)
+
+    review_html = (out / "review.html").read_text(encoding="utf-8")
+    # Feed-supplied titles/sources are rendered via textContent, and links are
+    # assigned after allowlisting their scheme rather than interpolated into
+    # innerHTML.
+    assert "c.rep_title}</h3>" not in review_html
+    assert "li.innerHTML" not in review_html
+    assert "heading.textContent = c.rep_title || ''" in review_html
+    assert "meta.textContent =" in review_html
+    assert "a.href = safeUrl(it.link)" in review_html
+    assert "it.title || it.link" in review_html
+    assert cluster["rep_title"] not in review_html
+    assert "javascript:alert(4)" not in review_html
+
+    review_json = (out / "review.json").read_text(encoding="utf-8")
+    review_data = json.loads(review_json)
+    assert review_data[0]["items"][0]["link"] == "#"
+    assert review_data[0]["items"][1]["link"] == "#"
+    assert review_data[0]["items"][2]["link"] == "https://example.com/ok"
+    assert "javascript:" not in review_json
 
 
 def test_rss_reader_reexports_moved_legacy_ui_symbols() -> None:

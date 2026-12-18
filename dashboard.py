@@ -19,7 +19,7 @@ from typing import Iterator
 import db
 from framing import analyze_framing
 from silence import detect_silence
-from utils import color_for_source, lean_for_source
+from utils import color_for_source, lean_for_source, safe_http_url
 
 
 def generate(
@@ -305,7 +305,7 @@ def _write_story_page(
         handle.write(header)
         for h in db.iter_story_headlines(conn, sid):
             h_title = html_mod.escape(h["title"] or "")
-            h_url = html_mod.escape(h["url"] or "#")
+            h_url = html_mod.escape(safe_http_url(h["url"]))
             h_source = html_mod.escape(h["source"] or "")
             h_date = html_mod.escape(h["last_seen"] or "")
             src_color = color_for_source(h["source"])

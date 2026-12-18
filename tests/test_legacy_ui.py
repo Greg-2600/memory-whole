@@ -2,7 +2,12 @@
 
 import datetime as dt
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 import legacy_ui
 import rss_reader
@@ -276,6 +281,60 @@ def test_write_review_ui_escapes_feed_content_and_sanitizes_links(
     assert review_data[0]["items"][1]["link"] == "#"
     assert review_data[0]["items"][2]["link"] == "https://example.com/ok"
     assert "javascript:" not in review_json
+
+
+def _extract_inline_scripts(html: str) -> list[str]:
+    return re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.DOTALL)
+
+
+def test_write_calendar_html_emits_valid_sort_option_values_and_escape_mapping(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "calendar_out"
+    legacy_ui.write_calendar_html([_sample_cluster()], out, window_days=None)
+
+    calendar = (out / "calendar.html").read_text(encoding="utf-8")
+    control_script = next(
+        script
+        for script in _extract_inline_scripts(calendar)
+        if "sortSelect" in script and "escapeHtml" in script
+    )
+
+    # Options use DOM APIs and quoted values instead of a broken single-quoted
+    # innerHTML assignment.
+    assert "sortSelect.innerHTML =" not in control_script
+    assert "createElement('option')" in control_script
+    assert "['score','mentions','date']" in control_script
+    assert "opt.value = v;" in control_script
+    assert "opt.textContent = 'Sort: ' + v;" in control_script
+
+    # The apostrophe map entry is valid JS and escapes single quotes rather
+    # than using the malformed ''':'&#39;' entry.
+    assert "\"'\":'&#39;'" in control_script
+    assert "''':'&#39;'" not in control_script
+
+
+def test_write_calendar_html_inline_scripts_parse_when_node_available(
+    tmp_path: Path,
+) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+
+    out = tmp_path / "calendar_out"
+    legacy_ui.write_calendar_html([_sample_cluster()], out, window_days=None)
+
+    calendar = (out / "calendar.html").read_text(encoding="utf-8")
+    for index, script in enumerate(_extract_inline_scripts(calendar)):
+        script_path = tmp_path / f"inline_{index}.js"
+        script_path.write_text(script, encoding="utf-8")
+        result = subprocess.run(
+            [node, "--check", str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_rss_reader_reexports_moved_legacy_ui_symbols() -> None:

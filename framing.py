@@ -119,12 +119,18 @@ def analyze_framing(
         """SELECT s.id, s.representative_title, s.importance_score,
                   (SELECT COUNT(DISTINCT h.source)
                    FROM headlines h
-                   WHERE h.story_id = s.id) AS source_count
+                   WHERE h.story_id = s.id
+                     AND h.source NOT LIKE ? || '%') AS source_count
            FROM stories s
            WHERE source_count >= ?
              AND s.last_seen >= date(COALESCE(?, 'now'), ?)
            ORDER BY s.importance_score DESC""",
-        (min_sources, reference_date, f"-{lookback_days} days"),
+        (
+            db.ARTIFACT_SOURCE_PREFIX,
+            min_sources,
+            reference_date,
+            f"-{lookback_days} days",
+        ),
     ).fetchall()
 
     results: list[FramingDivergence] = []

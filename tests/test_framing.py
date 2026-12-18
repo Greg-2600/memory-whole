@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 
+import db
 from framing import (
     MAX_RETAINED_HEADLINES_PER_SIDE,
     FramingDivergence,
@@ -113,6 +114,73 @@ def test_min_sources_filter(conn):
     # min_sources=2 → included
     results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
     assert len(results) >= 1
+
+
+def test_artifact_sources_excluded_from_framing_analysis(conn):
+    """Legacy digest pseudo-sources must not affect sentiment or samples."""
+    sid = _add_story(conn, "Artifact Framing", sources=2, score=10.0)
+    _add_headline(
+        conn,
+        sid,
+        "CNN Top Stories",
+        "Wonderful victory celebrates progress",
+        url="https://example.com/artifact-framing/left",
+    )
+    _add_headline(
+        conn,
+        sid,
+        "FOX News Latest",
+        "Terrible disaster causes suffering",
+        url="https://example.com/artifact-framing/right",
+    )
+    _add_headline(
+        conn,
+        sid,
+        f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-12-18",
+        "Amazing wonderful joy and happiness",
+        url="https://example.com/artifact-framing/artifact",
+    )
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    divergence = results[0]
+    assert divergence.center_sentiment == 0.0
+    assert divergence.left_headline_count == 1
+    assert divergence.right_headline_count == 1
+    sample_titles = [
+        title for _, title, _ in divergence.left_headlines + divergence.right_headlines
+    ]
+    assert "Amazing wonderful joy and happiness" not in sample_titles
+
+
+def test_min_sources_ignores_artifact_pseudo_sources(conn):
+    """The framing source-count gate must not count digest pseudo-sources."""
+    sid = _add_story(conn, "Artifact Threshold", sources=2, score=10.0)
+    _add_headline(
+        conn,
+        sid,
+        "CNN Top Stories",
+        "Wonderful victory celebrates progress",
+        url="https://example.com/artifact-threshold/left",
+    )
+    _add_headline(
+        conn,
+        sid,
+        "FOX News Latest",
+        "Terrible disaster causes suffering",
+        url="https://example.com/artifact-threshold/right",
+    )
+    _add_headline(
+        conn,
+        sid,
+        f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-12-18",
+        "Legacy digest artifact headline",
+        url="https://example.com/artifact-threshold/artifact",
+    )
+
+    assert analyze_framing(conn, min_sources=3, min_divergence=0.0) == []
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
 
 
 def test_dataclass_fields(conn):

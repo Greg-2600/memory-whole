@@ -663,6 +663,177 @@ class TestArtifactSourceFiltering(unittest.TestCase):
         self.assertFalse(any(n.startswith("Daily RSS Digest") for n in names))
         conn.close()
 
+    def test_refresh_and_story_queries_exclude_digest_sources(self) -> None:
+        conn = _make_conn()
+        clean_sid = db.create_story(
+            conn,
+            slug="clean",
+            title="Clean Story",
+            first_seen="2026-11-12",
+            last_seen="2026-11-12",
+        )
+        inflated_sid = db.create_story(
+            conn,
+            slug="inflated",
+            title="Inflated Story",
+            first_seen="2026-11-12",
+            last_seen="2026-11-12",
+        )
+        headline_sets = {
+            clean_sid: [("Real Outlet", "Real headline")],
+            inflated_sid: [
+                ("Real Outlet", "Real headline"),
+                (
+                    f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-05-29",
+                    "A much longer legacy digest pseudo-source headline",
+                ),
+            ],
+        }
+        for sid, headlines in headline_sets.items():
+            for i, (source, title) in enumerate(headlines):
+                url = f"http://example.com/{sid}/{i}"
+                db.upsert_headline(
+                    conn,
+                    url=url,
+                    title=title,
+                    source=source,
+                    published_at="2026-11-12",
+                    first_seen="2026-11-12",
+                    last_seen="2026-11-12",
+                )
+                hid = conn.execute(
+                    "SELECT id FROM headlines WHERE url = ?", (url,)
+                ).fetchone()["id"]
+                db.assign_headline_to_story(conn, hid, sid)
+        conn.commit()
+
+        db.refresh_story(conn, clean_sid)
+        db.refresh_story(conn, inflated_sid)
+        conn.commit()
+
+        all_stories = {row["id"]: row for row in db.get_all_stories(conn)}
+        for sid in (clean_sid, inflated_sid):
+            row = all_stories[sid]
+            self.assertEqual(row["source_count"], 1)
+            self.assertEqual(row["mention_count"], 1)
+            self.assertEqual(row["representative_title"], "Real headline")
+        self.assertAlmostEqual(
+            all_stories[clean_sid]["importance_score"],
+            all_stories[inflated_sid]["importance_score"],
+        )
+        top = {row["id"]: row for row in db.get_top_stories(conn)}
+        self.assertEqual(top[inflated_sid]["source_count"], 1)
+        self.assertEqual(top[inflated_sid]["mention_count"], 1)
+        conn.close()
+
+    def test_iter_story_headlines_excludes_digest_sources(self) -> None:
+        conn = _make_conn()
+        sid = self._seed(conn)
+        rows = list(db.iter_story_headlines(conn, sid))
+        sources = {row["source"] for row in rows}
+        self.assertEqual(sources, {"Real Outlet", "Unknown"})
+        self.assertFalse(any(s.startswith(db.ARTIFACT_SOURCE_PREFIX) for s in sources))
+        conn.close()
+
+    def test_snapshot_counts_exclude_digest_sources(self) -> None:
+        conn = _make_conn()
+        sid = db.create_story(
+            conn,
+            slug="snapshot-artifacts",
+            title="Snapshot Artifacts",
+            first_seen="2026-11-12",
+            last_seen="2026-11-12",
+        )
+        for i, source in enumerate(
+            [
+                "Real Outlet",
+                "Another Outlet",
+                f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-11-12",
+            ]
+        ):
+            url = f"http://example.com/snapshot/{i}"
+            db.upsert_headline(
+                conn,
+                url=url,
+                title=f"Headline {i}",
+                source=source,
+                published_at="2026-11-12",
+                first_seen="2026-11-12",
+                last_seen="2026-11-12",
+            )
+            hid = conn.execute(
+                "SELECT id FROM headlines WHERE url = ?", (url,)
+            ).fetchone()["id"]
+            db.assign_headline_to_story(conn, hid, sid)
+        conn.commit()
+
+        db.update_daily_snapshots(conn, today="2026-11-12")
+        conn.commit()
+
+        snap = conn.execute(
+            """SELECT source_count, headline_count FROM daily_snapshots
+               WHERE story_id = ? AND date = ?""",
+            (sid, "2026-11-12"),
+        ).fetchone()
+        self.assertEqual(snap["source_count"], 2)
+        self.assertEqual(snap["headline_count"], 2)
+        story = conn.execute(
+            "SELECT peak_source_count FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["peak_source_count"], 2)
+        conn.close()
+
+    def test_backfill_snapshot_counts_exclude_digest_sources(self) -> None:
+        conn = _make_conn()
+        sid = db.create_story(
+            conn,
+            slug="backfill-artifacts",
+            title="Backfill Artifacts",
+            first_seen="2026-11-10",
+            last_seen="2026-11-12",
+        )
+        for i, (source, day) in enumerate(
+            [
+                ("Real Outlet", "2026-11-10"),
+                ("Another Outlet", "2026-11-11"),
+                (f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-11-12", "2026-11-12"),
+            ]
+        ):
+            url = f"http://example.com/backfill/{i}"
+            db.upsert_headline(
+                conn,
+                url=url,
+                title=f"Headline {i}",
+                source=source,
+                published_at=day,
+                first_seen=day,
+                last_seen=day,
+            )
+            hid = conn.execute(
+                "SELECT id FROM headlines WHERE url = ?", (url,)
+            ).fetchone()["id"]
+            db.assign_headline_to_story(conn, hid, sid)
+        conn.commit()
+
+        written = db.backfill_daily_snapshots(conn)
+
+        self.assertEqual(written, 2)
+        rows = conn.execute(
+            """SELECT date, source_count, headline_count
+               FROM daily_snapshots WHERE story_id = ? ORDER BY date""",
+            (sid,),
+        ).fetchall()
+        self.assertEqual(
+            [(r["date"], r["source_count"], r["headline_count"]) for r in rows],
+            [("2026-11-10", 1, 1), ("2026-11-11", 1, 1)],
+        )
+        story = conn.execute(
+            "SELECT first_seen, last_seen FROM stories WHERE id = ?", (sid,)
+        ).fetchone()
+        self.assertEqual(story["first_seen"], "2026-11-10")
+        self.assertEqual(story["last_seen"], "2026-11-11")
+        conn.close()
+
 
 class TestDailySnapshots(unittest.TestCase):
     """Tests for daily snapshot maintenance and backfilling."""

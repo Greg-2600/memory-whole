@@ -106,6 +106,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print a summary of story statuses and exit",
     )
+    parser.add_argument(
+        "--repair-sources",
+        action="store_true",
+        help=(
+            "Repair legacy Unknown/digest-title headline sources from available "
+            "Markdown digest files"
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview --repair-sources changes without modifying the database",
+    )
 
     # --- Legacy flags (still work, print deprecation notice) ---
     parser.add_argument(
@@ -1259,6 +1272,19 @@ def main() -> None:  # pylint: disable=too-many-locals
         print(f"  Backfilled {snap_count} daily snapshot rows")
         dashboard.generate(conn, output_dir, config=config)
         print(f"Dashboard written to: {output_dir / 'index.html'}")
+        conn.close()
+        return
+
+    # --repair-sources: recover legacy attribution from Markdown digests
+    if getattr(args, "repair_sources", False):
+        import repair
+
+        report = repair.repair_legacy_sources(
+            conn,
+            output_dir,
+            dry_run=getattr(args, "dry_run", False),
+        )
+        print(repair.format_report(report))
         conn.close()
         return
 

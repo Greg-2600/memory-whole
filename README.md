@@ -83,6 +83,7 @@ Each feed is classified by political lean (`left`, `center-left`, `center`, `cen
 | `utils.py` | Slugify, color/lean mappings, favicon lookups |
 | `repair.py` | Recovers legacy `"Unknown"` / digest-title headline sources from Markdown digests |
 | `markdown_io.py` | Markdown digest formatting, writing, and parsing helpers |
+| `legacy_ui.py` | Legacy HTML calendar and review UI generators |
 | `rss_reader.py` | CLI entry point that orchestrates the full pipeline |
 
 ### Dashboard
@@ -385,6 +386,7 @@ memory_whole/
 ├── utils.py                # Shared helpers (colors, leans, slugify)
 ├── repair.py               # Recover legacy headline attribution from Markdown
 ├── markdown_io.py          # Markdown digest formatting, writing, and parsing
+├── legacy_ui.py            # Legacy HTML calendar and review UI generators
 ├── feeds.yaml              # Feed configuration (27 sources)
 ├── feeds.example.yaml      # Example config for new users
 ├── Dockerfile              # Container image

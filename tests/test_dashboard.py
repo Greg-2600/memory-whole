@@ -391,3 +391,49 @@ def test_framing_config_handling(tmp_path, monkeypatch):
     assert called_args == {}
 
     conn.close()
+
+
+def test_story_page_sanitizes_feed_link_schemes(tmp_path):
+    """Story detail pages must only render http(s) feed links as hrefs."""
+    conn = _make_conn()
+    for url, title in [
+        ("javascript:alert(1)", "JS payload headline"),
+        ("JaVaScRiPt:alert(2)", "Mixed case JS headline"),
+        ("data:text/html,<script>alert(3)</script>", "Data payload headline"),
+        ("https://example.com/ok?a=1&b=2", "Safe HTTPS headline"),
+        ("http://example.com/plain", "Safe HTTP headline"),
+    ]:
+        db.upsert_headline(
+            conn,
+            url=url,
+            title=title,
+            source="CNN",
+            published_at="2026-03-27",
+            first_seen="2026-03-27",
+            last_seen="2026-03-27",
+            summary=f"Summary of: {title}",
+        )
+
+    story_id = db.create_story(
+        conn,
+        slug="crafted-links",
+        title="Crafted links",
+        first_seen="2026-03-27",
+        last_seen="2026-03-27",
+    )
+    headline_rows = conn.execute("SELECT id FROM headlines ORDER BY id").fetchall()
+    for row in headline_rows:
+        db.assign_headline_to_story(conn, row["id"], story_id)
+    db.refresh_story(conn, story_id)
+    conn.commit()
+    story = conn.execute("SELECT * FROM stories WHERE id = ?", (story_id,)).fetchone()
+
+    dashboard._write_story_page(conn, story, tmp_path, [0] * 30)
+    content = (tmp_path / f"story_{story_id}.html").read_text(encoding="utf-8")
+
+    assert 'href="javascript:' not in content
+    assert 'href="data:' not in content
+    assert 'href="https://example.com/ok?a=1&amp;b=2"' in content
+    assert 'href="http://example.com/plain"' in content
+    assert content.count('href="#"') == 3
+    conn.close()

@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from utils import favicon_for_source, slugify
+from utils import favicon_for_source, safe_http_url, slugify
 
 
 def write_calendar_html(  # pylint: disable=too-many-nested-blocks
@@ -91,7 +91,7 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
         )
         event_lines.append("<ul>")
         for it in c.get("items", []):
-            link = it.get("link") or "#"
+            link = safe_http_url(it.get("link"))
             it_title = it.get("title") or link
             feed = it.get("feed") or ""
             date = it.get("date") or ""
@@ -302,7 +302,14 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
 
     html_lines.append("</table>")
     # Embed cluster metadata and add interactive controls (search, filters, sort, view)
-    clusters_json = json.dumps(clusters, default=str)
+    clusters_json = (
+        json.dumps(clusters, default=str)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
     html_lines.append(f"<script>window.CLUSTERS = {clusters_json};</script>")
     html_lines.append(
         "<script>\n"
@@ -379,6 +386,15 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
 ;(function(){
     function by(selector){ return document.querySelector(selector); }
     function byAll(selector){ return Array.from(document.querySelectorAll(selector)); }
+    function safeUrl(url){
+        if(typeof url !== 'string') return '#';
+        const value = url.trim();
+        try {
+            const parsed = new URL(value);
+            if(parsed.protocol === 'http:' || parsed.protocol === 'https:') return value;
+        } catch(e) {}
+        return '#';
+    }
     const modal = by('#mm-modal');
     const box = by('#mm-modal-box');
     const closeBtn = by('#mm-modal-close');
@@ -395,11 +411,11 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
         }
         if(!cluster) return;
         titleEl.textContent = cluster.rep_title || 'Story';
-        metaEl.innerHTML = `Score: ${(cluster.score||0).toFixed(3)} — Mentions: ${cluster.mentions||0} — Sources: ${(cluster.sources||[]).join(', ')}`;
+        metaEl.textContent = `Score: ${(cluster.score||0).toFixed(3)} — Mentions: ${cluster.mentions||0} — Sources: ${(cluster.sources||[]).join(', ')}`;
         itemsEl.innerHTML = '';
         (cluster.items||[]).forEach(function(it){
             const d = document.createElement('div'); d.style.marginBottom='8px';
-            const a = document.createElement('a'); a.href = it.link || '#'; a.textContent = it.title || it.link || 'link'; a.target='_blank'; a.style.fontWeight='600';
+            const a = document.createElement('a'); a.href = safeUrl(it.link); a.textContent = it.title || it.link || 'link'; a.target='_blank'; a.rel='noopener'; a.style.fontWeight='600';
             const meta = document.createElement('div'); meta.style.color='#444'; meta.textContent = `${it.feed||''} — ${it.date||''}`;
             d.appendChild(a); d.appendChild(meta); itemsEl.appendChild(d);
         });
@@ -451,6 +467,14 @@ def write_review_ui(clusters: list[dict[str, Any]], output_dir: Path) -> None:
             }
         )
 
+    for cluster in review_data:
+        safe_items = []
+        for item in cluster["items"]:
+            if isinstance(item, dict):
+                item = {**item, "link": safe_http_url(item.get("link"))}
+            safe_items.append(item)
+        cluster["items"] = safe_items
+
     (output_dir / "review.json").write_text(
         json.dumps(review_data, indent=2), encoding="utf-8"
     )
@@ -469,15 +493,28 @@ def write_review_ui(clusters: list[dict[str, Any]], output_dir: Path) -> None:
         "async function load(){",
         "  const resp = await fetch('review.json');",
         "  const data = await resp.json();",
+        "  function safeUrl(url){",
+        "    if(typeof url !== 'string') return '#';",
+        "    const value = url.trim();",
+        "    if(!/^https?:\\/\\//i.test(value)) return '#';",
+        "    return value;",
+        "  }",
         "  const list = document.getElementById('list');",
         "  data.forEach(function(c, idx){",
         "    const div = document.createElement('div'); div.className='cluster';",
-        "    div.innerHTML = `<h3>${c.rep_title}</h3><div class='meta'>Score: ${c.score.toFixed(3)} — Mentions: ${c.mentions} — Sources: ${c.sources.join(', ')} — ${c.start} → ${c.end}</div>`;",
+        "    const heading = document.createElement('h3'); heading.textContent = c.rep_title || ''; div.appendChild(heading);",
+        "    const meta = document.createElement('div'); meta.className='meta'; meta.textContent = `Score: ${Number(c.score||0).toFixed(3)} — Mentions: ${c.mentions||0} — Sources: ${(c.sources||[]).join(', ')} — ${c.start||''} → ${c.end||''}`; div.appendChild(meta);",
         "    const imp = document.createElement('label'); imp.innerHTML = '<input type=checkbox class=imp> Important';",
         "    const notes = document.createElement('div'); notes.innerHTML = '<textarea class=notes style=\"width:100%;height:60px\" placeholder=\"notes\"></textarea>';",
         "    div.appendChild(imp); div.appendChild(notes);",
         "    // items list",
-        "    const ul = document.createElement('ul'); c.items.forEach(function(it){ const li = document.createElement('li'); li.innerHTML = '<a href=\"' + it.link + '\" target=_blank>' + (it.title||'') + '</a> — ' + (it.feed||'') + ' — ' + (it.date||''); ul.appendChild(li); });",
+        "    const ul = document.createElement('ul'); c.items.forEach(function(it){",
+        "      const li = document.createElement('li');",
+        "      const a = document.createElement('a'); a.href = safeUrl(it.link); a.target='_blank'; a.rel='noopener'; a.textContent = it.title || it.link || '';",
+        "      li.appendChild(a);",
+        "      li.appendChild(document.createTextNode(' — ' + (it.feed||'') + ' — ' + (it.date||'')));",
+        "      ul.appendChild(li);",
+        "    });",
         "    div.appendChild(ul);",
         "    list.appendChild(div);",
         "  });",

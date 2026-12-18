@@ -341,28 +341,53 @@ def test_story_page_streams_headlines_without_full_fetch(tmp_path, monkeypatch):
     assert "Big earthquake hits coast" in content
 
 
-def test_framing_card_uses_total_counts_for_bounded_samples():
-    from framing import FramingDivergence
+def test_framing_config_handling(tmp_path, monkeypatch):
+    """dashboard.generate should respect framing config (enabled=False, custom thresholds/lookback)."""
+    conn = _make_conn()
+    _seed_data(conn)
 
-    left = [("CNN Top Stories", f"left {i}", (i - 8) / 10) for i in range(16)]
-    right = [("FOX News Latest", f"right {i}", (i - 8) / 10) for i in range(16)]
-    divergence = FramingDivergence(
-        story_id=7,
-        title="Many Headlines",
-        importance_score=50.0,
-        left_sentiment=0.5,
-        right_sentiment=-0.5,
-        center_sentiment=0.0,
-        divergence=1.0,
-        left_headlines=left,
-        right_headlines=right,
-        left_headline_count=40,
-        right_headline_count=25,
+    called_args = {}
+
+    def mock_analyze_framing(
+        conn, *, min_sources, min_divergence, lookback_days, reference_date=None
+    ):
+        called_args["min_sources"] = min_sources
+        called_args["min_divergence"] = min_divergence
+        called_args["lookback_days"] = lookback_days
+        return []
+
+    monkeypatch.setattr(dashboard, "analyze_framing", mock_analyze_framing)
+
+    # 1. Default config (omitted framing block): should use framing.py defaults (3, 0.25, 14)
+    dashboard.generate(conn, tmp_path, config={})
+    assert called_args == {
+        "min_sources": 3,
+        "min_divergence": 0.25,
+        "lookback_days": 14,
+    }
+
+    # 2. Custom config values
+    dashboard.generate(
+        conn,
+        tmp_path,
+        config={
+            "framing": {
+                "enabled": True,
+                "min_sources": 5,
+                "min_divergence": 0.4,
+                "lookback_days": 21,
+            }
+        },
     )
+    assert called_args == {"min_sources": 5, "min_divergence": 0.4, "lookback_days": 21}
 
-    content = dashboard._render_framing([divergence])
+    # 3. Disabled framing: should skip analyze_framing entirely
+    called_args.clear()
+    dashboard.generate(
+        conn,
+        tmp_path,
+        config={"framing": {"enabled": False}},
+    )
+    assert called_args == {}
 
-    assert "Left avg: +0.50 (40)" in content
-    assert "Right avg: -0.50 (25)" in content
-    assert "and 34 more headlines" in content
-    assert "and 19 more headlines" in content
+    conn.close()

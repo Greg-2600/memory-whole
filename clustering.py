@@ -73,6 +73,11 @@ def _safe_import_faiss() -> tuple[Any | None, bool]:
 
 faiss, _HAS_FAISS = _safe_import_faiss()
 
+# Bound the number of texts handed to sentence-transformers in one encode call.
+# Tokenizing every headline at once can spike memory, so embeddings are encoded
+# in fixed-size batches and concatenated in order.
+_EMBEDDING_BATCH_SIZE = 32
+
 # Bound the number of query rows scored at once during nearest-neighbor search.
 # sklearn's brute-force cosine search materializes distance buffers roughly
 # proportional to queries * corpus, so querying all rows at once is a large
@@ -325,7 +330,13 @@ def _load_sentence_transformer(model_name: str) -> Any | None:
         return None
     try:
         return SentenceTransformer(model_name)
-    except Exception:  # pragma: no cover - model download/runtime dependent
+    except Exception as exc:
+        logger.warning(
+            "could not load sentence-transformers model %s: %s; "
+            "falling back to TF-IDF clustering",
+            model_name,
+            exc,
+        )
         return None
 
 
@@ -339,15 +350,32 @@ def _sentence_transformer_embeddings(
     model = _load_sentence_transformer(model_name)
     if model is None:
         return None
-    try:
-        embeddings = model.encode(
-            list(texts),
-            show_progress_bar=False,
-            normalize_embeddings=True,
-        )
-    except Exception:  # pragma: no cover - model download/runtime dependent
-        return None
-    return np.asarray(embeddings)
+    if not texts:
+        return np.empty((0, 0), dtype=np.float32)
+
+    batches: list[np.ndarray] = []
+    batch_size = max(1, int(_EMBEDDING_BATCH_SIZE))
+    for start in range(0, len(texts), batch_size):
+        batch = list(texts[start : start + batch_size])
+        try:
+            encoded = model.encode(
+                batch,
+                show_progress_bar=False,
+                normalize_embeddings=True,
+            )
+        except Exception as exc:
+            logger.warning(
+                "sentence-transformers encoding failed for model %s: %s; "
+                "falling back to TF-IDF clustering",
+                model_name,
+                exc,
+            )
+            return None
+        batch_vectors = np.asarray(encoded, dtype=np.float32)
+        if batch_vectors.ndim == 1:
+            batch_vectors = batch_vectors.reshape(1, -1)
+        batches.append(batch_vectors)
+    return np.concatenate(batches, axis=0)
 
 
 def _candidate_components(

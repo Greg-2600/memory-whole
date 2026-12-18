@@ -45,7 +45,7 @@ The first clustering pass groups headlines with identical normalized titles.
 
 Headline texts are vectorized using one of two methods:
 
-- `sentence-transformers` embeddings if the package is installed and available (imported lazily only when embeddings are computed).
+- `sentence-transformers` embeddings if the package is installed and available (imported lazily only when embeddings are computed, encoded in bounded batches, and falling back to TF-IDF with a warning if model loading or encoding fails).
 - Otherwise, TF-IDF with n-grams up to bigrams.
 
 Embeddings can be explicitly disabled with `settings.embeddings: false` in

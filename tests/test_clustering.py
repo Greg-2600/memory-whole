@@ -384,6 +384,141 @@ class TestLazyEmbeddingImport(unittest.TestCase):
         self.assertEqual(mode, "embeddings")
         self.assertEqual(vectors.shape, (2, 2))
 
+    def test_embeddings_are_encoded_in_bounded_batches_in_order(self) -> None:
+        texts = [f"headline {index}" for index in range(5)]
+        calls: list[tuple[list[str], bool, bool]] = []
+
+        class DummyModel:
+            def encode(self, batch, show_progress_bar, normalize_embeddings):
+                items = list(batch)
+                calls.append((items, show_progress_bar, normalize_embeddings))
+                return [[float(text.rsplit(" ", 1)[1]), 1.0] for text in items]
+
+        with (
+            mock.patch.object(clustering, "_EMBEDDING_BATCH_SIZE", 2),
+            mock.patch.object(
+                clustering, "_load_sentence_transformer", return_value=DummyModel()
+            ),
+        ):
+            vectors = clustering._sentence_transformer_embeddings(
+                texts,
+                clustering.ClusterSettings(embedding_model="dummy-model"),
+            )
+
+        self.assertIsNotNone(vectors)
+        self.assertEqual(
+            [batch for batch, _show, _normalize in calls],
+            [texts[:2], texts[2:4], texts[4:]],
+        )
+        self.assertTrue(all(not show for _batch, show, _normalize in calls))
+        self.assertTrue(all(normalize for _batch, _show, normalize in calls))
+        self.assertEqual(vectors.shape, (5, 2))
+        self.assertEqual(vectors[:, 0].tolist(), [0.0, 1.0, 2.0, 3.0, 4.0])
+
+    def test_encode_failure_falls_back_to_tfidf_with_warning(self) -> None:
+        class FailingModel:
+            def encode(self, texts, show_progress_bar, normalize_embeddings):
+                raise RuntimeError("encode boom")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"MW_USE_EMBEDDINGS": "1", "MW_CLUSTER_MODEL": "dummy-model"},
+            ),
+            mock.patch.object(
+                clustering, "_load_sentence_transformer", return_value=FailingModel()
+            ),
+            self.assertLogs("clustering", level="WARNING") as logs,
+        ):
+            vectors, mode = clustering._vectorize_texts(
+                ["first headline", "second headline"],
+                clustering.ClusterSettings(),
+            )
+
+        self.assertEqual(mode, "tfidf")
+        self.assertEqual(vectors.shape[0], 2)
+        self.assertTrue(
+            any("encode boom" in line and "TF-IDF" in line for line in logs.output),
+            logs.output,
+        )
+
+    def test_model_load_failure_falls_back_to_tfidf_with_warning(self) -> None:
+        class FailingSentenceTransformer:
+            def __init__(self, model_name):
+                raise RuntimeError("download disabled")
+
+        fake_module = SimpleNamespace(SentenceTransformer=FailingSentenceTransformer)
+        clustering._load_sentence_transformer.cache_clear()
+        try:
+            with (
+                mock.patch.dict(sys.modules, {"sentence_transformers": fake_module}),
+                mock.patch.dict(
+                    os.environ,
+                    {"MW_USE_EMBEDDINGS": "1", "MW_CLUSTER_MODEL": "dummy-model"},
+                ),
+                self.assertLogs("clustering", level="WARNING") as logs,
+            ):
+                vectors, mode = clustering._vectorize_texts(
+                    ["first headline", "second headline"],
+                    clustering.ClusterSettings(),
+                )
+        finally:
+            clustering._load_sentence_transformer.cache_clear()
+
+        self.assertEqual(mode, "tfidf")
+        self.assertEqual(vectors.shape[0], 2)
+        self.assertTrue(
+            any(
+                "dummy-model" in line
+                and "download disabled" in line
+                and "TF-IDF" in line
+                for line in logs.output
+            ),
+            logs.output,
+        )
+
+    def test_mw_use_embeddings_enabled_loads_model_lazily(self) -> None:
+        loaded: list[str] = []
+        encode_calls: list[int] = []
+
+        class DummyModel:
+            def __init__(self, model_name):
+                loaded.append(model_name)
+
+            def encode(self, texts, show_progress_bar, normalize_embeddings):
+                items = list(texts)
+                encode_calls.append(len(items))
+                return [[1.0, 0.0] for _ in items]
+
+        fake_module = SimpleNamespace(SentenceTransformer=DummyModel)
+        clustering._load_sentence_transformer.cache_clear()
+        try:
+            with (
+                mock.patch.dict(sys.modules, {"sentence_transformers": fake_module}),
+                mock.patch.dict(
+                    os.environ,
+                    {"MW_USE_EMBEDDINGS": "1", "MW_CLUSTER_MODEL": "dummy-model"},
+                ),
+            ):
+                self.assertEqual(loaded, [])
+                vectors, mode = clustering._vectorize_texts(
+                    ["first headline", "second headline", "third headline"],
+                    clustering.ClusterSettings(),
+                )
+                second_vectors, second_mode = clustering._vectorize_texts(
+                    ["fourth headline"],
+                    clustering.ClusterSettings(),
+                )
+        finally:
+            clustering._load_sentence_transformer.cache_clear()
+
+        self.assertEqual(loaded, ["dummy-model"])
+        self.assertEqual(encode_calls, [3, 1])
+        self.assertEqual(mode, "embeddings")
+        self.assertEqual(second_mode, "embeddings")
+        self.assertEqual(vectors.shape, (3, 2))
+        self.assertEqual(second_vectors.shape, (1, 2))
+
     def test_embeddings_off_never_imports_heavy_dependencies(self) -> None:
         project_root = Path(__file__).resolve().parents[1]
         template = """

@@ -17,6 +17,7 @@ import db
 from utils import (
     DEFAULT_USER_AGENT,
     first_non_empty,
+    is_safe_http_url,
     item_datetime,
     summarize_text,
 )
@@ -180,6 +181,7 @@ class FeedHealth:
     fetch_time_ms: int = 0
     error: str = ""
     stale_items: int = 0
+    invalid_link_items: int = 0
 
 
 def _parse_with_retries(
@@ -279,8 +281,9 @@ def fetch_all_feeds(
             items_this_feed = 0
 
             for entry in parsed.entries[:max_items]:
-                link = first_non_empty(entry.get("link"), "").strip()
-                if not link:
+                link = first_non_empty(entry.get("link"), "")
+                if not is_safe_http_url(link):
+                    fh.invalid_link_items += 1
                     continue
 
                 title = html_mod.unescape(
@@ -334,6 +337,12 @@ def fetch_all_feeds(
                 items_this_feed += 1
 
             fh.items_fetched = items_this_feed
+            if fh.invalid_link_items:
+                log.warning(
+                    "Feed %s: skipped %d item(s) with invalid links",
+                    name,
+                    fh.invalid_link_items,
+                )
         except (AttributeError, OSError, TypeError, ValueError) as exc:
             fh.error = str(exc)[:200]
             log.warning("Feed %s fetch failed: %s", name, fh.error)

@@ -72,8 +72,8 @@ tests that require live network access or downloads.
 - Avoid time-sensitive assertions; use fixed dates or freezes where relevant.
 - Add or update tests for every behaviour change, including fallback paths and
   CLI/config edge cases.
-- Run the full suite before committing; the current suite has 234 passing tests
-  plus 34 subtests.
+- Run the full suite before committing; the current suite has 279 passing tests
+  plus 135 subtests.
 
 ## Documentation conventions
 

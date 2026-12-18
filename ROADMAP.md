@@ -9,6 +9,7 @@ This roadmap records the verified state of Memory Whole as of December 16, 2026 
 **Modules.**
 
 - `rss_reader.py` — CLI entry point and pipeline orchestration, plus legacy `--backpopulate`, `--import-markdown`, and markdown-based commands.
+- `markdown_io.py` — Markdown digest formatting, writing, and parsing helpers, re-exported from `rss_reader.py` for compatibility.
 - `fetcher.py` — RSS feed validation, fetching with retries, and stale-item quarantine.
 - `db.py` — SQLite schema, headline/story queries, daily snapshots, and artifact-source filtering.
 - `clustering.py` — hybrid lexical/semantic story clustering (RapidFuzz, TF-IDF, optional sentence-transformer embeddings, HDBSCAN/DBSCAN, opt-in Faiss).
@@ -75,4 +76,4 @@ This roadmap records the verified state of Memory Whole as of December 16, 2026 
 
 1. **Split optional embedding dependencies — M — done.** Moved `sentence-transformers` out of core `[project].dependencies` into the `embeddings` optional extra in `pyproject.toml`, matching `requirements.txt` (TF-IDF default footprint) and `requirements-embeddings.txt` (optional embedding stack); documented `pip install ".[embeddings]"` in the README and added packaging consistency tests in `tests/test_packaging.py`.
 2. **Recover legacy attributed data — M — done.** Added `repair.py` and `--repair-sources` / `--dry-run` to repair historical headlines stored with `"Unknown"` or filtered digest-title sources by matching their URL to a usable source in available Markdown digests. Repairs only update legacy rows, skip placeholder or conflicting sources, report inspected/matched/updated/skipped counts, and are idempotent; documented in README and covered in `tests/test_repair.py`.
-3. **Break up the largest modules — L.** Refactor `rss_reader.py` (1322 lines) and `dashboard.py` (1563 lines) into smaller modules with characterization tests, after the higher-priority correctness and CI work lands.
+3. **Break up the largest modules — L — in progress.** First slice extracted the cohesive Markdown digest formatting/writing/parsing helpers (`markdown_for_feed`, `write_markdown`, `_compact_markdown_entry`, `write_multi_source_md`, `_parse_markdown_section`, `_iter_markdown_file_entries`, `iter_entries_from_markdown`, `load_entries_from_markdown`) into `markdown_io.py`, kept backward-compatible re-exports in `rss_reader.py`, and added characterization tests in `tests/test_markdown_io.py`. Remaining slices: further `rss_reader.py` extractions and `dashboard.py` (1563 lines), after the higher-priority correctness and CI work lands.

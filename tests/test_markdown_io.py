@@ -230,6 +230,62 @@ def test_write_multi_source_md_renders_clusters_and_empty_state(tmp_path: Path) 
     assert "- [Item A](https://example.com/a) — Outlet A — 2026-02-18" in rendered
 
 
+def test_write_multi_source_md_sanitizes_unsafe_links_and_escapes_labels(
+    tmp_path: Path,
+) -> None:
+    markdown_io.write_multi_source_md(
+        [
+            {
+                "rep_title": "Crafted Story",
+                "score": 1.0,
+                "mentions": 4,
+                "sources": ["Outlet A"],
+                "start": "2026-02-18",
+                "end": "2026-02-18",
+                "items": [
+                    {
+                        "title": "Safe [label] \\ story",
+                        "link": "  https://example.com/safe(1)  ",
+                        "feed": "Outlet A",
+                        "date": "2026-02-18",
+                    },
+                    {
+                        "title": "Click [here]",
+                        "link": "javascript:alert(1)",
+                        "feed": "Outlet B",
+                        "date": "2026-02-18",
+                    },
+                    {
+                        "title": "Data payload",
+                        "link": "data:text/html,<script>alert(1)</script>",
+                        "feed": "Outlet C",
+                        "date": "2026-02-18",
+                    },
+                    {
+                        "title": "",
+                        "link": "JaVaScRiPt:alert(2)",
+                        "feed": "Outlet D",
+                        "date": "2026-02-18",
+                    },
+                ],
+            }
+        ],
+        tmp_path,
+    )
+
+    rendered = (tmp_path / "multi_source_stories.md").read_text(encoding="utf-8")
+
+    assert (
+        "- [Safe \\[label\\] \\\\ story](https://example.com/safe(1)) "
+        "— Outlet A — 2026-02-18"
+    ) in rendered
+    assert "- Click \\[here\\] — Outlet B — 2026-02-18" in rendered
+    assert "- Data payload — Outlet C — 2026-02-18" in rendered
+    assert "- Untitled — Outlet D — 2026-02-18" in rendered
+    assert "javascript:" not in rendered.lower()
+    assert "data:" not in rendered.lower()
+
+
 def test_rss_reader_reexports_moved_markdown_symbols() -> None:
     for name in (
         "markdown_for_feed",

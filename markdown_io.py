@@ -138,6 +138,11 @@ def _compact_markdown_entry(
     return compact
 
 
+def _escape_markdown_link_text(value: str) -> str:
+    """Escape characters that could break out of a Markdown link label."""
+    return re.sub(r"([\\\[\]])", r"\\\1", value)
+
+
 def write_multi_source_md(clusters: list[dict[str, Any]], output_dir: Path) -> None:
     """Write a simple markdown file listing clusters with scoring metrics.
 
@@ -176,11 +181,17 @@ def write_multi_source_md(clusters: list[dict[str, Any]], output_dir: Path) -> N
         lines.append("")
         # list member items
         for it in c.get("items", []):
-            link = it.get("link") or ""
-            it_title = it.get("title") or link
+            raw_link = it.get("link") or ""
+            link = raw_link.strip() if is_safe_http_url(raw_link) else ""
+            it_title = _escape_markdown_link_text(
+                str(it.get("title") or link or "Untitled")
+            )
             feed = it.get("feed") or ""
             date = it.get("date") or ""
-            lines.append(f"- [{it_title}]({link}) — {feed} — {date}")
+            if link:
+                lines.append(f"- [{it_title}]({link}) — {feed} — {date}")
+            else:
+                lines.append(f"- {it_title} — {feed} — {date}")
         lines.append("")
 
     (output_dir / "multi_source_stories.md").write_text(

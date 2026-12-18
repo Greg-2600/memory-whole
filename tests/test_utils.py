@@ -8,7 +8,9 @@ from utils import (
     favicon_for_source,
     first_non_empty,
     is_safe_http_url,
+    is_safe_ntfy_topic,
     item_datetime,
+    lean_for_source,
     safe_http_url,
     slugify,
     strip_html,
@@ -135,6 +137,27 @@ class TestSafeHttpUrl(unittest.TestCase):
                 self.assertEqual(safe_http_url(value), "#")
 
 
+class TestSafeNtfyTopic(unittest.TestCase):
+    def test_accepts_plain_topic_characters(self) -> None:
+        for value in ("news", "daily-alerts", "team_1", "example.topic"):
+            with self.subTest(value=value):
+                self.assertTrue(is_safe_ntfy_topic(value))
+
+    def test_rejects_path_and_control_characters(self) -> None:
+        for value in (
+            "",
+            "../secret",
+            "topic/name",
+            "topic?query=1",
+            "topic#fragment",
+            "topic name",
+            "topic\nline",
+            None,
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_ntfy_topic(value))
+
+
 class TestStripHtml(unittest.TestCase):
     def test_removes_tags(self) -> None:
         self.assertEqual(strip_html("<p>hello</p>"), "hello")
@@ -223,6 +246,9 @@ class TestColorForSource(unittest.TestCase):
         result = color_for_source("Unknown Random Source")
         self.assertEqual(result, "#6b7280")
 
+    def test_source_matching_is_case_insensitive(self) -> None:
+        self.assertEqual(color_for_source("cNN Breaking"), "#cc0000")
+
     def test_new_sources_have_colors(self) -> None:
         for name in [
             "ABC News",
@@ -237,6 +263,13 @@ class TestColorForSource(unittest.TestCase):
         ]:
             color = color_for_source(name)
             self.assertNotEqual(color, "#6b7280", f"{name} should have a color")
+
+
+class TestLeanForSource(unittest.TestCase):
+    def test_known_and_unknown_sources(self) -> None:
+        self.assertEqual(lean_for_source("FOX News"), "right")
+        self.assertEqual(lean_for_source("Reuters World"), "center")
+        self.assertEqual(lean_for_source("Unknown Source"), "unknown")
 
 
 if __name__ == "__main__":

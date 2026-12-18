@@ -70,7 +70,11 @@ def strip_html(value: str) -> str:
 
 
 def summarize_text(value: str, max_sentences: int = 6, max_words: int = 300) -> str:
-    """Produce a compact summary from *value*."""
+    """Strip HTML and return up to *max_sentences* sentences and *max_words* words.
+
+    The summary is cut at sentence boundaries first, then at word boundaries;
+    oversized final text is marked with an ellipsis.
+    """
     if not value.strip():
         return ""
     cleaned = strip_html(value)
@@ -99,7 +103,11 @@ def first_non_empty(*values: Any) -> str:
 
 
 def item_datetime(entry: dict[str, Any]) -> dt.datetime | None:
-    """Extract a UTC datetime from a feed entry, or None."""
+    """Return the entry's publication time as a UTC datetime, or ``None``.
+
+    Prefer ``published_parsed`` and fall back to ``updated_parsed``. Invalid
+    or missing parsed timestamps are ignored.
+    """
     for key in ("published_parsed", "updated_parsed"):
         ts = entry.get(key)
         if ts:
@@ -111,7 +119,11 @@ def item_datetime(entry: dict[str, Any]) -> dt.datetime | None:
 
 
 def favicon_for_source(source_name: str) -> str:
-    """Return a favicon URL for a source name via Google S2."""
+    """Return a Google S2 favicon URL for a known or domain-like source name.
+
+    Unknown names use the sanitized first token or ``example.com`` as a
+    fallback domain.
+    """
     if not source_name:
         return ""
     s = source_name.lower()
@@ -251,7 +263,7 @@ SOURCE_LEAN: dict[str, str] = {
 
 
 def color_for_source(source_name: str) -> str:
-    """Return a hex colour for a source, falling back to gray."""
+    """Return a source's mapped hex color, or neutral gray when unknown."""
     s = source_name.lower()
     for k, c in SOURCE_COLORS.items():
         if k in s:
@@ -260,7 +272,7 @@ def color_for_source(source_name: str) -> str:
 
 
 def lean_for_source(source_name: str) -> str:
-    """Return the political lean for a source, or 'unknown'."""
+    """Return the source's mapped political lean, or ``"unknown"``."""
     s = source_name.lower()
     for k, lean in SOURCE_LEAN.items():
         if k in s:

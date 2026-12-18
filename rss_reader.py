@@ -17,9 +17,11 @@ import datetime as dt
 import json
 import math
 import sqlite3
+import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, NoReturn
 
 # New pipeline modules
 import feedparser
@@ -183,16 +185,33 @@ def load_config(path: Path) -> dict[str, Any]:
     """Load configuration from YAML and apply defaults.
 
     Raises FileNotFoundError when the path does not exist and ValueError when
-    the `feeds` list is missing or empty.
+    the YAML root or a config section has the wrong shape, or when the `feeds`
+    list is missing, empty, or contains a non-mapping entry.
     """
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
 
     with path.open("r", encoding="utf-8") as file:
-        data = yaml.safe_load(file) or {}
+        loaded = yaml.safe_load(file)
+
+    data = {} if loaded is None else loaded
+    if not isinstance(data, Mapping):
+        raise ValueError(f"Config root must be a mapping (got {type(data).__name__})")
+    if not isinstance(data, dict):
+        data = dict(data)
+
+    section_errors = fetcher.config_section_errors(data)
+    if section_errors:
+        raise ValueError("; ".join(section_errors))
 
     if "feeds" not in data or not isinstance(data["feeds"], list) or not data["feeds"]:
         raise ValueError("Config must contain a non-empty 'feeds' list")
+
+    for i, entry in enumerate(data["feeds"]):
+        if not isinstance(entry, Mapping):
+            raise ValueError(
+                f"Feed entry {i} must be a mapping (got {type(entry).__name__})"
+            )
 
     data.setdefault("settings", {})
     data["settings"].setdefault("output_dir", "output")
@@ -437,243 +456,266 @@ def detect_important_clusters(
     return results
 
 
+def _fail(message: str) -> NoReturn:
+    """Print an error message to stderr and exit non-zero."""
+    print(f"Error: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
 def main() -> None:  # pylint: disable=too-many-locals
     """Entry point: parse args, load config, run pipeline."""
     args = parse_args()
-    config_path = Path(args.config)
-    config = load_config(config_path)
+    conn: sqlite3.Connection | None = None
+    try:
+        config_path = Path(args.config)
+        config = load_config(config_path)
 
-    settings = config["settings"]
-    output_dir = Path(args.output_dir or settings["output_dir"])
-    output_dir.mkdir(parents=True, exist_ok=True)
-    raw_max_items = (
-        args.max_items
-        if args.max_items is not None
-        else settings.get("max_items_per_feed")
-    )
-    max_items = None
-    if raw_max_items is not None:
-        max_items = int(raw_max_items)
-        if max_items <= 0:
-            max_items = None
-
-    db_path = output_dir / "memory_whole.db"
-
-    # ------------------------------------------------------------------
-    # Legacy code paths (backward compat)
-    # ------------------------------------------------------------------
-    if getattr(args, "backpopulate", False):
-        summary_max_sentences = (
-            args.summary_sentences
-            if getattr(args, "summary_sentences", None) is not None
-            else int(settings.get("summary_max_sentences", 6))
+        settings = config["settings"]
+        output_dir = Path(args.output_dir or settings["output_dir"])
+        output_dir.mkdir(parents=True, exist_ok=True)
+        raw_max_items = (
+            args.max_items
+            if args.max_items is not None
+            else settings.get("max_items_per_feed")
         )
-        summary_max_words = (
-            args.summary_words
-            if getattr(args, "summary_words", None) is not None
-            else int(settings.get("summary_max_words", 300))
-        )
-        count = backpopulate_daily(
-            config,
-            output_dir,
-            max_items,
-            summary_max_sentences,
-            summary_max_words,
-        )
-        print(f"Backpopulated {count} daily file(s) in {output_dir.resolve()}")
-        return
+        max_items = None
+        if raw_max_items is not None:
+            max_items = int(raw_max_items)
+            if max_items <= 0:
+                max_items = None
 
-    if getattr(args, "detect_important", False) and getattr(
-        args, "from_markdown", False
-    ):
-        # Legacy calendar generation from markdown — run old path
-        _legacy_detect_from_markdown(settings, output_dir, args)
-        return
+        db_path = output_dir / "memory_whole.db"
 
-    # ------------------------------------------------------------------
-    # New pipeline
-    # ------------------------------------------------------------------
-    conn = db_mod.connect(db_path)
-    db_mod.init_db(conn)
-
-    # --import-markdown: load existing .md digests into the database
-    if getattr(args, "import_markdown", False):
-        today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        imported = 0
-        skipped_legacy = 0
-        for e in iter_entries_from_markdown(output_dir):
-            link = first_non_empty(e.get("link"), "")
-            if not link:
-                continue
-            title = first_non_empty(e.get("title"), "Untitled")
-            source = first_non_empty(e.get("_feed_name"), "Unknown")
-            if source.startswith(db_mod.ARTIFACT_SOURCE_PREFIX):
-                # Legacy merged digests wrote the digest title as every item's
-                # source, so the real outlet cannot be recovered. Report and
-                # skip these instead of silently importing them as "Unknown".
-                skipped_legacy += 1
-                continue
-            pub_dt = item_datetime(e)
-            published_at = pub_dt.strftime("%Y-%m-%d") if pub_dt else None
-            first_seen = published_at or today
-            summary = first_non_empty(e.get("summary"), "")
-            db_mod.upsert_headline(
-                conn,
-                url=link,
-                title=title,
-                source=source,
-                published_at=published_at,
-                first_seen=first_seen,
-                last_seen=first_seen,
-                summary=summary,
+        # ------------------------------------------------------------------
+        # Legacy code paths (backward compat)
+        # ------------------------------------------------------------------
+        if getattr(args, "backpopulate", False):
+            summary_max_sentences = (
+                args.summary_sentences
+                if getattr(args, "summary_sentences", None) is not None
+                else int(settings.get("summary_max_sentences", 6))
             )
-            imported += 1
-        conn.commit()
-        print(f"Imported {imported} headlines from markdown into {db_path}")
-        if skipped_legacy:
-            print(
-                f"Skipped {skipped_legacy} legacy markdown entries with digest "
-                "pseudo-sources (real outlet unavailable)"
+            summary_max_words = (
+                args.summary_words
+                if getattr(args, "summary_words", None) is not None
+                else int(settings.get("summary_max_words", 300))
             )
-        # Track after import — use wide window to capture all historical data
-        story_events = tracker.track_stories(
-            conn, cluster_days=365, use_embeddings=settings.get("embeddings")
-        )
-        if story_events:
-            print(f"  {len(story_events)} story merge/split event(s) detected")
-        # Backfill snapshots from historical headline dates (not just today)
-        snap_count = db_mod.backfill_daily_snapshots(conn)
-        print(f"  Backfilled {snap_count} daily snapshot rows")
-        dashboard.generate(conn, output_dir, config=config)
-        print(f"Dashboard written to: {output_dir / 'index.html'}")
-        conn.close()
-        return
-
-    # --repair-sources: recover legacy attribution from Markdown digests
-    if getattr(args, "repair_sources", False):
-        import repair
-
-        report = repair.repair_legacy_sources(
-            conn,
-            output_dir,
-            dry_run=getattr(args, "dry_run", False),
-        )
-        print(repair.format_report(report))
-        conn.close()
-        return
-
-    # --status: print summary
-    if getattr(args, "status", False):
-        total_h = db_mod.headline_count(conn)
-        total_s = db_mod.story_count(conn)
-        top = db_mod.get_top_stories(conn, limit=10)
-        disappeared = db_mod.get_disappeared_stories(conn)
-        print(f"Headlines: {total_h}  Stories: {total_s}")
-        if top:
-            print("\nTop stories:")
-            for s in top:
-                print(
-                    f"  [{s['status'].upper():6s}] {s['representative_title'][:60]}  "
-                    f"({s['source_count']} sources, score {s['importance_score']:.1f})"
-                )
-        if disappeared:
-            print("\nDisappeared:")
-            for s in disappeared:
-                print(
-                    f"  [GONE]   {s['representative_title'][:60]}  "
-                    f"(peak {s['peak_source_count']} sources, last {s['last_seen']})"
-                )
-        conn.close()
-        return
-
-    # --dashboard-only: regenerate without fetching
-    if getattr(args, "dashboard_only", False):
-        dashboard.generate(conn, output_dir, config=config)
-        print(f"Dashboard written to: {output_dir / 'index.html'}")
-        conn.close()
-        return
-
-    # Default: fetch → track → dashboard → alerts → digest
-    feed_health = []
-    if not getattr(args, "fetch_only", False):
-        # Validate feeds before fetching
-        validation = fetcher.validate_feeds(config)
-        errors = [v for v in validation if not v.ok]
-        warnings = [v for v in validation if v.warnings]
-        if errors:
-            print(f"Feed validation: {len(errors)} error(s)")
-            for v in errors:
-                for e in v.errors:
-                    print(f"  ERROR  {v.name}: {e}")
-        if warnings:
-            for v in warnings:
-                for w in v.warnings:
-                    print(f"  WARN   {v.name}: {w}")
-
-        first_run = db_mod.headline_count(conn) == 0
-        print("Fetching feeds...")
-        count, feed_health = fetcher.fetch_all_feeds(conn, config, max_items=max_items)
-        print(f"  {count} headlines processed")
-
-        # Report feed health
-        failed = [fh for fh in feed_health if not fh.ok]
-        if failed:
-            print(f"  {len(failed)}/{len(feed_health)} feeds failed:")
-            for fh in failed:
-                print(f"    ✗ {fh.name}: {fh.error}")
-        staled = [(fh.name, fh.stale_items) for fh in feed_health if fh.stale_items]
-        if staled:
-            total_stale = sum(n for _, n in staled)
-            print(f"  {total_stale} stale item(s) quarantined:")
-            for feed_name, n in staled:
-                print(f"    ⊘ {feed_name}: {n} item(s) older than max_item_age_days")
-
-        if first_run:
-            print("First run detected — backpopulating historical data...")
-            bp_count = backpopulate_daily(
+            count = backpopulate_daily(
                 config,
                 output_dir,
                 max_items,
-                int(settings.get("summary_max_sentences", 6)),
-                int(settings.get("summary_max_words", 300)),
+                summary_max_sentences,
+                summary_max_words,
             )
-            print(f"  Backpopulated {bp_count} daily file(s)")
+            print(f"Backpopulated {count} daily file(s) in {output_dir.resolve()}")
+            return
 
-    if not getattr(args, "fetch_only", False):
-        print("Tracking stories...")
-        story_events = tracker.track_stories(
-            conn, use_embeddings=settings.get("embeddings")
-        )
-        print(f"  {db_mod.story_count(conn)} stories in database")
-        if story_events:
-            print(f"  {len(story_events)} story merge/split event(s):")
-            for ev in story_events:
-                if ev.event_type == "merge":
+        if getattr(args, "detect_important", False) and getattr(
+            args, "from_markdown", False
+        ):
+            # Legacy calendar generation from markdown — run old path
+            _legacy_detect_from_markdown(settings, output_dir, args)
+            return
+
+        # ------------------------------------------------------------------
+        # New pipeline
+        # ------------------------------------------------------------------
+        conn = db_mod.connect(db_path)
+        db_mod.init_db(conn)
+
+        # --import-markdown: load existing .md digests into the database
+        if getattr(args, "import_markdown", False):
+            today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+            imported = 0
+            skipped_legacy = 0
+            for e in iter_entries_from_markdown(output_dir):
+                link = first_non_empty(e.get("link"), "")
+                if not link:
+                    continue
+                title = first_non_empty(e.get("title"), "Untitled")
+                source = first_non_empty(e.get("_feed_name"), "Unknown")
+                if source.startswith(db_mod.ARTIFACT_SOURCE_PREFIX):
+                    # Legacy merged digests wrote the digest title as every
+                    # item's source, so the real outlet cannot be recovered.
+                    # Report and skip these instead of importing "Unknown".
+                    skipped_legacy += 1
+                    continue
+                pub_dt = item_datetime(e)
+                published_at = pub_dt.strftime("%Y-%m-%d") if pub_dt else None
+                first_seen = published_at or today
+                summary = first_non_empty(e.get("summary"), "")
+                db_mod.upsert_headline(
+                    conn,
+                    url=link,
+                    title=title,
+                    source=source,
+                    published_at=published_at,
+                    first_seen=first_seen,
+                    last_seen=first_seen,
+                    summary=summary,
+                )
+                imported += 1
+            conn.commit()
+            print(f"Imported {imported} headlines from markdown into {db_path}")
+            if skipped_legacy:
+                print(
+                    f"Skipped {skipped_legacy} legacy markdown entries with digest "
+                    "pseudo-sources (real outlet unavailable)"
+                )
+            # Track after import — use wide window to capture all historical data
+            story_events = tracker.track_stories(
+                conn, cluster_days=365, use_embeddings=settings.get("embeddings")
+            )
+            if story_events:
+                print(f"  {len(story_events)} story merge/split event(s) detected")
+            # Backfill snapshots from historical headline dates (not just today)
+            snap_count = db_mod.backfill_daily_snapshots(conn)
+            print(f"  Backfilled {snap_count} daily snapshot rows")
+            dashboard.generate(conn, output_dir, config=config)
+            print(f"Dashboard written to: {output_dir / 'index.html'}")
+            return
+
+        # --repair-sources: recover legacy attribution from Markdown digests
+        if getattr(args, "repair_sources", False):
+            import repair
+
+            report = repair.repair_legacy_sources(
+                conn,
+                output_dir,
+                dry_run=getattr(args, "dry_run", False),
+            )
+            print(repair.format_report(report))
+            return
+
+        # --status: print summary
+        if getattr(args, "status", False):
+            total_h = db_mod.headline_count(conn)
+            total_s = db_mod.story_count(conn)
+            top = db_mod.get_top_stories(conn, limit=10)
+            disappeared = db_mod.get_disappeared_stories(conn)
+            print(f"Headlines: {total_h}  Stories: {total_s}")
+            if top:
+                print("\nTop stories:")
+                for s in top:
                     print(
-                        f'    ⊕ Merged {len(ev.absorbed_ids)} stories into "{ev.survivor_title[:50]}"'
+                        f"  [{s['status'].upper():6s}] {s['representative_title'][:60]}  "
+                        f"({s['source_count']} sources, score {s['importance_score']:.1f})"
                     )
-                else:
-                    print(f'    ⊖ Split from "{ev.survivor_title[:50]}"')
+            if disappeared:
+                print("\nDisappeared:")
+                for s in disappeared:
+                    print(
+                        f"  [GONE]   {s['representative_title'][:60]}  "
+                        f"(peak {s['peak_source_count']} sources, last {s['last_seen']})"
+                    )
+            return
 
-        print("Generating dashboard...")
-        dashboard.generate(conn, output_dir, config=config, feed_health=feed_health)
-        print(f"Dashboard written to: {output_dir / 'index.html'}")
+        # --dashboard-only: regenerate without fetching
+        if getattr(args, "dashboard_only", False):
+            dashboard.generate(conn, output_dir, config=config)
+            print(f"Dashboard written to: {output_dir / 'index.html'}")
+            return
 
-        # Write JSON export alongside dashboard
-        _write_json_export(conn, output_dir)
+        # Default: fetch → track → dashboard → alerts → digest
+        feed_health = []
+        if not getattr(args, "fetch_only", False):
+            # Validate feeds before fetching
+            validation = fetcher.validate_feeds(config)
+            errors = [v for v in validation if not v.ok]
+            warnings = [v for v in validation if v.warnings]
+            if errors:
+                print(f"Feed validation: {len(errors)} error(s)")
+                for v in errors:
+                    for e in v.errors:
+                        print(f"  ERROR  {v.name}: {e}")
+            if warnings:
+                for v in warnings:
+                    for w in v.warnings:
+                        print(f"  WARN   {v.name}: {w}")
+            if errors:
+                details = "; ".join(f"{v.name}: {e}" for v in errors for e in v.errors)
+                _fail(
+                    f"feed validation failed with {len(errors)} error(s) "
+                    f"({details}); aborting"
+                )
 
-        # Disappearance alerts
-        alert_count = alerts.run_alerts(conn, config)
-        if alert_count:
-            print(f"  {alert_count} disappearance alert(s) sent")
+            first_run = db_mod.headline_count(conn) == 0
+            print("Fetching feeds...")
+            count, feed_health = fetcher.fetch_all_feeds(
+                conn, config, max_items=max_items
+            )
+            print(f"  {count} headlines processed")
 
-        # Daily digest
-        if digest.run_digest(conn, config, output_dir=str(output_dir)):
-            print("  Digest generated")
-    else:
-        print("Fetch complete (--fetch-only, skipping tracking/dashboard)")
+            # Report feed health
+            failed = [fh for fh in feed_health if not fh.ok]
+            if failed:
+                print(f"  {len(failed)}/{len(feed_health)} feeds failed:")
+                for fh in failed:
+                    print(f"    ✗ {fh.name}: {fh.error}")
+            staled = [(fh.name, fh.stale_items) for fh in feed_health if fh.stale_items]
+            if staled:
+                total_stale = sum(n for _, n in staled)
+                print(f"  {total_stale} stale item(s) quarantined:")
+                for feed_name, n in staled:
+                    print(
+                        f"    ⊘ {feed_name}: {n} item(s) older than max_item_age_days"
+                    )
 
-    conn.close()
+            if first_run:
+                print("First run detected — backpopulating historical data...")
+                bp_count = backpopulate_daily(
+                    config,
+                    output_dir,
+                    max_items,
+                    int(settings.get("summary_max_sentences", 6)),
+                    int(settings.get("summary_max_words", 300)),
+                )
+                print(f"  Backpopulated {bp_count} daily file(s)")
+
+        if not getattr(args, "fetch_only", False):
+            print("Tracking stories...")
+            story_events = tracker.track_stories(
+                conn, use_embeddings=settings.get("embeddings")
+            )
+            print(f"  {db_mod.story_count(conn)} stories in database")
+            if story_events:
+                print(f"  {len(story_events)} story merge/split event(s):")
+                for ev in story_events:
+                    if ev.event_type == "merge":
+                        print(
+                            f'    ⊕ Merged {len(ev.absorbed_ids)} stories into "{ev.survivor_title[:50]}"'
+                        )
+                    else:
+                        print(f'    ⊖ Split from "{ev.survivor_title[:50]}"')
+
+            print("Generating dashboard...")
+            dashboard.generate(conn, output_dir, config=config, feed_health=feed_health)
+            print(f"Dashboard written to: {output_dir / 'index.html'}")
+
+            # Write JSON export alongside dashboard
+            _write_json_export(conn, output_dir)
+
+            # Disappearance alerts
+            alert_count = alerts.run_alerts(conn, config)
+            if alert_count:
+                print(f"  {alert_count} disappearance alert(s) sent")
+
+            # Daily digest
+            if digest.run_digest(conn, config, output_dir=str(output_dir)):
+                print("  Digest generated")
+        else:
+            print("Fetch complete (--fetch-only, skipping tracking/dashboard)")
+    except yaml.YAMLError as exc:
+        _fail(f"Invalid YAML configuration: {exc}")
+    except sqlite3.Error as exc:
+        _fail(f"SQLite error: {exc}")
+    except OSError as exc:
+        _fail(f"OS error: {exc}")
+    except ValueError as exc:
+        _fail(f"Configuration error: {exc}")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _write_json_export(

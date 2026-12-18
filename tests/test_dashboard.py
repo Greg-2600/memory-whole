@@ -240,6 +240,59 @@ class TestDashboardGenerate(unittest.TestCase):
         badge_steady = dashboard._velocity_badge("steady")
         self.assertEqual(badge_steady, "")
 
+    def test_sparkline_helper(self) -> None:
+        # Test _sparkline with various counts
+        sp = dashboard._sparkline([1, 5, 3, 10])
+        self.assertIn("<svg", sp)
+        self.assertIn("polyline", sp)
+
+        sp_empty = dashboard._sparkline([])
+        self.assertIn("<svg", sp_empty)
+
+        sp_single = dashboard._sparkline([5])
+        self.assertIn("<svg", sp_single)
+
+    def test_status_badge_helper(self) -> None:
+        self.assertIn("active", dashboard._status_badge("active"))
+        self.assertIn("fading", dashboard._status_badge("fading"))
+        self.assertIn("gone", dashboard._status_badge("gone"))
+        self.assertIn("gone", dashboard._status_badge("other"))
+
+    def test_days_active_helper(self) -> None:
+        class FakeStory:
+            def __init__(self, first, last):
+                self._data = {"first_seen": first, "last_seen": last}
+
+            def __getitem__(self, key):
+                return self._data[key]
+
+        self.assertEqual(
+            dashboard._days_active(FakeStory("2026-03-27", "2026-03-27")), "1d active"
+        )
+        self.assertEqual(
+            dashboard._days_active(FakeStory("2026-03-25", "2026-03-27")), "3d active"
+        )
+        self.assertEqual(dashboard._days_active(FakeStory("", "")), "")
+
+    def test_source_pills_helper(self) -> None:
+        pills = dashboard._source_pills(
+            ["CNN", "BBC", "NPR", "Fox", "CNBC", "Reuters", "AP"], limit=3
+        )
+        self.assertIn("CNN", pills)
+        self.assertIn("BBC", pills)
+        self.assertIn("NPR", pills)
+        self.assertIn("+4 more", pills)
+
+        pills_small = dashboard._source_pills(["CNN", "BBC"], limit=5)
+        self.assertIn("CNN", pills_small)
+        self.assertIn("BBC", pills_small)
+        self.assertNotIn("+", pills_small)
+
+    def test_sentiment_bg_helper(self) -> None:
+        self.assertIn("rgba", dashboard._sentiment_bg(0.8))
+        self.assertIn("rgba", dashboard._sentiment_bg(-0.8))
+        self.assertEqual(dashboard._sentiment_bg(0.0), "transparent")
+
 
 if __name__ == "__main__":
     unittest.main()

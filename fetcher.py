@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import html as html_mod
 import logging
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from utils import (
     DEFAULT_USER_AGENT,
     first_non_empty,
     is_safe_http_url,
+    is_safe_ntfy_topic,
     item_datetime,
     summarize_text,
 )
@@ -68,6 +70,27 @@ CONFIG_SECTIONS: tuple[str, ...] = (
 )
 
 
+# Nested numeric options: (section, key, minimum, maximum, allow_none).
+_INT_OPTIONS: tuple[tuple[str, str, int, int | None, bool], ...] = (
+    ("settings", "max_items_per_feed", 1, None, True),
+    ("settings", "summary_max_sentences", 1, None, False),
+    ("settings", "summary_max_words", 1, None, False),
+    ("settings", "fetch_max_attempts", 1, None, False),
+    ("settings", "max_item_age_days", 0, None, False),
+    ("silence", "min_sources_covering", 1, None, False),
+    ("silence", "lookback_days", 1, None, False),
+    ("framing", "min_sources", 1, None, False),
+    ("framing", "lookback_days", 1, None, False),
+    ("alerts", "min_peak_sources", 1, None, False),
+    ("digest", "smtp_port", 1, 65535, False),
+)
+_NUMBER_OPTIONS: tuple[tuple[str, str, float, float | None, bool], ...] = (
+    ("settings", "fetch_backoff_seconds", 0.0, None, False),
+    ("framing", "min_divergence", 0.0, 2.0, False),
+)
+_DESTINATION_SECTIONS: tuple[str, ...] = ("alerts", "digest")
+
+
 def config_section_errors(config: Mapping[str, Any]) -> list[str]:
     """Return errors for top-level config sections that are not mappings."""
     errors: list[str] = []
@@ -80,17 +103,122 @@ def config_section_errors(config: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _range_error(
+    section: str,
+    key: str,
+    value: Any,
+    minimum: float,
+    maximum: float | None,
+    kind: str,
+) -> str:
+    if maximum is None:
+        return f"Config '{section}.{key}' must be {kind} >= {minimum} (got {value!r})"
+    return (
+        f"Config '{section}.{key}' must be {kind} between "
+        f"{minimum} and {maximum} (got {value!r})"
+    )
+
+
+def config_value_errors(config: Mapping[str, Any]) -> list[str]:
+    """Return errors for nested option values and notification destinations."""
+    errors: list[str] = []
+    sections = {
+        section: config[section]
+        for section in CONFIG_SECTIONS
+        if section in config and isinstance(config[section], Mapping)
+    }
+
+    for section, key, minimum, maximum, allow_none in _INT_OPTIONS:
+        block = sections.get(section)
+        if block is None or key not in block:
+            continue
+        value = block[key]
+        if value is None and allow_none:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            errors.append(
+                f"Config '{section}.{key}' must be an integer "
+                f"(got {type(value).__name__})"
+            )
+        elif value < minimum or (maximum is not None and value > maximum):
+            errors.append(
+                _range_error(section, key, value, minimum, maximum, "an integer")
+            )
+
+    for section, key, minimum, maximum, allow_none in _NUMBER_OPTIONS:
+        block = sections.get(section)
+        if block is None or key not in block:
+            continue
+        value = block[key]
+        if value is None and allow_none:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(
+                f"Config '{section}.{key}' must be a number "
+                f"(got {type(value).__name__})"
+            )
+        elif not math.isfinite(float(value)):
+            errors.append(f"Config '{section}.{key}' must be a finite number")
+        elif value < minimum or (maximum is not None and value > maximum):
+            errors.append(
+                _range_error(section, key, value, minimum, maximum, "a number")
+            )
+
+    for section in _DESTINATION_SECTIONS:
+        block = sections.get(section)
+        if block is None:
+            continue
+
+        if "ntfy_topic" in block:
+            topic = block["ntfy_topic"]
+            if topic is not None:
+                if not isinstance(topic, str):
+                    errors.append(
+                        f"Config '{section}.ntfy_topic' must be a string "
+                        f"(got {type(topic).__name__})"
+                    )
+                elif topic != "" and not is_safe_ntfy_topic(topic):
+                    errors.append(
+                        f"Config '{section}.ntfy_topic' must be a safe ntfy "
+                        "topic name without whitespace, path traversal, scheme, "
+                        "or control characters"
+                    )
+
+        if "webhook_url" in block:
+            webhook_url = block["webhook_url"]
+            if webhook_url is not None:
+                if not isinstance(webhook_url, str):
+                    errors.append(
+                        f"Config '{section}.webhook_url' must be a string "
+                        f"(got {type(webhook_url).__name__})"
+                    )
+                else:
+                    candidate = webhook_url.strip()
+                    if candidate and not is_safe_http_url(candidate):
+                        errors.append(
+                            f"Config '{section}.webhook_url' must be an http(s) URL"
+                        )
+
+    return errors
+
+
+def config_errors(config: Mapping[str, Any]) -> list[str]:
+    """Return all config shape and nested-value errors for *config*."""
+    return [*config_section_errors(config), *config_value_errors(config)]
+
+
 def validate_feeds(config: dict[str, Any]) -> list[FeedValidationResult]:
     """Validate all feed entries in *config* and return results.
 
-    Checks: config section shapes, feed entry shapes, required fields,
-    URL format, duplicate names/URLs, valid lean values.
+    Checks: config section shapes, nested option values/destinations, feed
+    entry shapes, required fields, URL format, duplicate names/URLs, valid
+    lean values.
     """
     results: list[FeedValidationResult] = []
-    section_errors = config_section_errors(config)
-    if section_errors:
+    validation_errors = config_errors(config)
+    if validation_errors:
         results.append(
-            FeedValidationResult(name="config", url="", errors=section_errors)
+            FeedValidationResult(name="config", url="", errors=validation_errors)
         )
 
     feeds = config.get("feeds", [])

@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from utils import is_safe_http_url, is_safe_ntfy_topic
+
 log = logging.getLogger(__name__)
 
 # Internal table to track which stories we already alerted on
@@ -117,7 +119,7 @@ def _sanitize_header(value: str) -> str:
 
 def send_ntfy(topic: str, title: str, body: str, priority: str = "default") -> bool:
     """Send a push notification via ntfy.sh. Returns True on success."""
-    if not topic:
+    if not is_safe_ntfy_topic(topic):
         return False
     url = f"https://ntfy.sh/{topic}"
     data = body.encode("utf-8")
@@ -146,8 +148,9 @@ def send_ntfy(topic: str, title: str, body: str, priority: str = "default") -> b
 
 def send_webhook(webhook_url: str, payload: dict[str, Any]) -> bool:
     """POST JSON to a webhook URL. Returns True on success."""
-    if not webhook_url:
+    if not is_safe_http_url(webhook_url):
         return False
+    webhook_url = webhook_url.strip()
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         webhook_url,

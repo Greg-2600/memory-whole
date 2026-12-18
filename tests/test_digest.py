@@ -167,6 +167,39 @@ class TestRunDigest:
         # Check topic was passed
         assert mock_ntfy.call_args[0][0] == "test-digest"
 
+    @patch("alerts.urllib.request.urlopen")
+    def test_unsafe_ntfy_topic_is_not_sent(self, mock_urlopen, tmp_path):
+        conn = _setup_db()
+        _populate_stories(conn)
+        config = {
+            "digest": {
+                "enabled": True,
+                "ntfy_topic": "../escape",
+            }
+        }
+        assert run_digest(conn, config, output_dir=str(tmp_path)) is True
+        mock_urlopen.assert_not_called()
+
+    def test_digest_config_validation_rejects_bad_smtp_port_and_topic(self):
+        import fetcher
+
+        for digest_cfg, key in (
+            ({"smtp_port": 0}, "digest.smtp_port"),
+            ({"smtp_port": 65536}, "digest.smtp_port"),
+            ({"ntfy_topic": "https://evil.example/topic"}, "digest.ntfy_topic"),
+            ({"ntfy_topic": "bad topic"}, "digest.ntfy_topic"),
+        ):
+            results = fetcher.validate_feeds(
+                {
+                    "feeds": [
+                        {"name": "Feed", "url": "https://example.com/rss"},
+                    ],
+                    "digest": digest_cfg,
+                }
+            )
+            errors = [e for r in results for e in r.errors]
+            assert any(key in e for e in errors), errors
+
     @patch("digest._send_email", return_value=True)
     def test_calls_send_email_when_smtp_configured(self, mock_send_email, tmp_path):
         conn = _setup_db()

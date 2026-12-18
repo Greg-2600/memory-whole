@@ -186,8 +186,9 @@ def load_config(path: Path) -> dict[str, Any]:
     """Load configuration from YAML and apply defaults.
 
     Raises FileNotFoundError when the path does not exist and ValueError when
-    the YAML root or a config section has the wrong shape, or when the `feeds`
-    list is missing, empty, or contains a non-mapping entry.
+    the YAML root or a config section has the wrong shape, nested option values
+    or notification destinations are invalid, or when the `feeds` list is
+    missing, empty, or contains a non-mapping entry.
     """
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
@@ -201,9 +202,9 @@ def load_config(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         data = dict(data)
 
-    section_errors = fetcher.config_section_errors(data)
-    if section_errors:
-        raise ValueError("; ".join(section_errors))
+    validation_errors = fetcher.config_errors(data)
+    if validation_errors:
+        raise ValueError("; ".join(validation_errors))
 
     if "feeds" not in data or not isinstance(data["feeds"], list) or not data["feeds"]:
         raise ValueError("Config must contain a non-empty 'feeds' list")

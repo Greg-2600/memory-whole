@@ -45,6 +45,23 @@ def safe_http_url(value: Any, fallback: str = "#") -> str:
     return value.strip()
 
 
+_NTFY_TOPIC_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def is_safe_ntfy_topic(value: Any) -> bool:
+    """Return True for a safe ntfy.sh topic name.
+
+    Topics are interpolated into a URL path, so reject anything that could
+    escape or alter it: whitespace, control characters, schemes, slashes,
+    query/fragment delimiters, and ``..`` path traversal.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    if ".." in value:
+        return False
+    return bool(_NTFY_TOPIC_RE.fullmatch(value))
+
+
 def strip_html(value: str) -> str:
     """Remove HTML tags, unescape entities, collapse whitespace."""
     text = re.sub(r"<[^>]+>", " ", value)

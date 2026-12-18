@@ -100,6 +100,20 @@ class TestSendNtfy:
     def test_empty_topic_returns_false(self):
         assert send_ntfy("", "Title", "Body") is False
 
+    @patch("alerts.urllib.request.urlopen")
+    def test_unsafe_topics_return_false_without_network(self, mock_urlopen):
+        for topic in (
+            "../escape",
+            "foo/bar",
+            "https://evil.example/topic",
+            "bad topic",
+            "bad\ntopic",
+            "bad\x00topic",
+            "topic?priority=high",
+        ):
+            assert send_ntfy(topic, "Title", "Body") is False
+        mock_urlopen.assert_not_called()
+
     @patch("alerts.urllib.request.urlopen", side_effect=Exception("network error"))
     def test_failure_returns_false(self, mock_urlopen):
         assert send_ntfy("topic", "Title", "Body") is False
@@ -134,6 +148,18 @@ class TestSendWebhook:
 
     def test_empty_url_returns_false(self):
         assert send_webhook("", {"key": "val"}) is False
+
+    @patch("alerts.urllib.request.urlopen")
+    def test_unsafe_urls_return_false_without_network(self, mock_urlopen):
+        for url in (
+            "ftp://example.com/hook",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://example.com/hook\r\nX-Test: 1",
+            "not a url",
+        ):
+            assert send_webhook(url, {"key": "val"}) is False
+        mock_urlopen.assert_not_called()
 
 
 class TestRunAlerts:

@@ -437,3 +437,87 @@ def test_story_page_sanitizes_feed_link_schemes(tmp_path):
     assert 'href="http://example.com/plain"' in content
     assert content.count('href="#"') == 3
     conn.close()
+
+
+def test_generate_removes_stale_story_pages(tmp_path):
+    """Obsolete story_*.html pages should be removed on the next generate."""
+    conn = _make_conn()
+    _seed_data(conn)
+    story_ids = [
+        row["id"]
+        for row in conn.execute("SELECT id FROM stories ORDER BY id").fetchall()
+    ]
+    assert len(story_ids) == 2
+
+    dashboard.generate(conn, tmp_path)
+    for sid in story_ids:
+        assert (tmp_path / f"story_{sid}.html").exists()
+
+    # A leftover page from an earlier run and unrelated output must be handled
+    # independently: only stale story_*.html pages are removed.
+    stale_page = tmp_path / "story_9999.html"
+    stale_page.write_text("<html>stale</html>", encoding="utf-8")
+    unrelated = tmp_path / "notes.txt"
+    unrelated.write_text("keep me", encoding="utf-8")
+
+    dashboard.generate(conn, tmp_path)
+    assert not stale_page.exists()
+    assert unrelated.exists()
+    for sid in story_ids:
+        assert (tmp_path / f"story_{sid}.html").exists()
+
+    # Merging absorbs one story; its page should disappear on regeneration.
+    survivor_id = db.merge_stories(conn, story_ids)
+    conn.commit()
+    dashboard.generate(conn, tmp_path)
+    assert survivor_id == story_ids[0]
+    assert (tmp_path / f"story_{survivor_id}.html").exists()
+    assert not (tmp_path / f"story_{story_ids[1]}.html").exists()
+    conn.close()
+
+
+def test_story_page_excludes_artifact_pseudo_sources(tmp_path):
+    """Legacy digest pseudo-sources must not render as outlets or headlines."""
+    conn = _make_conn()
+    db.upsert_headline(
+        conn,
+        url="https://example.com/real",
+        title="Real outlet headline from CNN",
+        source="CNN",
+        published_at="2026-03-27",
+        first_seen="2026-03-27",
+        last_seen="2026-03-27",
+        summary="Real summary",
+    )
+    db.upsert_headline(
+        conn,
+        url="https://example.com/artifact",
+        title="Digest artifact headline",
+        source=f"{db.ARTIFACT_SOURCE_PREFIX} - 2026-03-27",
+        published_at="2026-03-27",
+        first_seen="2026-03-27",
+        last_seen="2026-03-27",
+        summary="Artifact summary",
+    )
+    story_id = db.create_story(
+        conn,
+        slug="artifact-filtering",
+        title="Artifact filtering",
+        first_seen="2026-03-27",
+        last_seen="2026-03-27",
+    )
+    rows = conn.execute("SELECT id FROM headlines ORDER BY id").fetchall()
+    for row in rows:
+        db.assign_headline_to_story(conn, row["id"], story_id)
+    db.refresh_story(conn, story_id)
+    conn.commit()
+
+    dashboard.generate(conn, tmp_path)
+    content = (tmp_path / f"story_{story_id}.html").read_text(encoding="utf-8")
+
+    assert "Real outlet headline from CNN" in content
+    assert "CNN" in content
+    assert "1 headline" in content
+    assert db.ARTIFACT_SOURCE_PREFIX not in content
+    assert "Digest artifact headline" not in content
+    conn.close()

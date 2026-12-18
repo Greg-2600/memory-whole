@@ -94,9 +94,14 @@ def generate(
     for s in top[:12]:
         story_sources[s["id"]] = db.get_story_source_names(conn, s["id"])
 
-    # Write per-story detail pages
+    # Write per-story detail pages and remove pages for stories that no
+    # longer exist (for example after db.merge_stories or db.refresh_story).
+    current_story_pages = {f"story_{s['id']}.html" for s in all_stories}
     for s in all_stories:
         _write_story_page(conn, s, output_dir, sparklines.get(s["id"], []))
+    for page in output_dir.glob("story_*.html"):
+        if page.name not in current_story_pages and page.is_file():
+            page.unlink()
 
     # Compute velocity (trend) for each story: compare last 3 days vs prior 3 days
     velocity_map: dict[int, str] = {}
@@ -263,7 +268,9 @@ def _write_story_page(
     sid = story["id"]
     title_esc = html_mod.escape(story["representative_title"] or "Story")
     count_row = conn.execute(
-        "SELECT COUNT(*) AS n FROM headlines WHERE story_id = ?", (sid,)
+        """SELECT COUNT(*) AS n FROM headlines
+           WHERE story_id = ? AND source NOT LIKE ? || '%'""",
+        (sid, db.ARTIFACT_SOURCE_PREFIX),
     ).fetchone()
     headline_count = int(count_row["n"]) if count_row else 0
     snaps = db.get_story_snapshots(conn, sid, days=60)
@@ -304,6 +311,8 @@ def _write_story_page(
     with (output_dir / f"story_{sid}.html").open("w", encoding="utf-8") as handle:
         handle.write(header)
         for h in db.iter_story_headlines(conn, sid):
+            if (h["source"] or "").startswith(db.ARTIFACT_SOURCE_PREFIX):
+                continue
             h_title = html_mod.escape(h["title"] or "")
             h_url = html_mod.escape(safe_http_url(h["url"]))
             h_source = html_mod.escape(h["source"] or "")

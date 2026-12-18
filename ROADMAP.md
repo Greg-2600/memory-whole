@@ -73,6 +73,6 @@ This roadmap records the verified state of Memory Whole as of December 16, 2026 
 
 ## Later
 
-1. **Split optional embedding dependencies — M.** Put `sentence-transformers` (and the embedding stack) in an optional extra so core installs stay lightweight and the fallback path is the default deployment footprint.
+1. **Split optional embedding dependencies — M — done.** Moved `sentence-transformers` out of core `[project].dependencies` into the `embeddings` optional extra in `pyproject.toml`, matching `requirements.txt` (TF-IDF default footprint) and `requirements-embeddings.txt` (optional embedding stack); documented `pip install ".[embeddings]"` in the README and added packaging consistency tests in `tests/test_packaging.py`.
 2. **Recover legacy attributed data — M.** Provide a documented path to re-import or repair historical headlines currently stored with `"Unknown"` or filtered digest-title sources where per-feed markdown is still available.
 3. **Break up the largest modules — L.** Refactor `rss_reader.py` (1322 lines) and `dashboard.py` (1563 lines) into smaller modules with characterization tests, after the higher-priority correctness and CI work lands.

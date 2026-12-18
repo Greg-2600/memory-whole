@@ -588,6 +588,80 @@ class TestValidateFeeds(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0].ok)
 
+    def test_smtp_fields_are_validated(self) -> None:
+        bad_smtp = [
+            ("smtp_host", "smtp.example.com\r\nX-Test: 1"),
+            ("smtp_host", "smtp\x00.example.com"),
+            ("smtp_host", "smtp example.com"),
+            ("smtp_host", "https://smtp.example.com"),
+            ("smtp_host", "smtp..example.com"),
+            ("smtp_host", 587),
+            ("smtp_user", "user\nname"),
+            ("smtp_user", "user name"),
+            ("smtp_user", ["user"]),
+            ("smtp_from", "not-an-email"),
+            ("smtp_from", "from@example.com\r\nBcc: evil@example.com"),
+            ("smtp_from", "from@"),
+            ("smtp_from", "from@localhost"),
+            ("smtp_from", "from @example.com"),
+            ("smtp_from", None),
+            ("smtp_to", "to@example"),
+            ("smtp_to", "@example.com"),
+            ("smtp_to", "to..user@example.com"),
+        ]
+        for key, value in bad_smtp:
+            with self.subTest(key=key, value=value):
+                config = {
+                    "feeds": [
+                        {"name": "Feed", "url": "https://example.com/rss"},
+                    ],
+                    "digest": {key: value},
+                }
+                results = fetcher.validate_feeds(config)
+                errors = [e for r in results for e in r.errors]
+                self.assertTrue(any(f"digest.{key}" in e for e in errors), errors)
+
+    def test_smtp_validation_never_echoes_smtp_pass(self) -> None:
+        secret = "super-secret-smtp-password"
+        config = {
+            "feeds": [{"name": "Feed", "url": "https://example.com/rss"}],
+            "digest": {
+                "smtp_pass": secret,
+                "smtp_from": "bad-address",
+            },
+        }
+        results = fetcher.validate_feeds(config)
+        errors = [e for r in results for e in r.errors]
+        self.assertTrue(any("digest.smtp_from" in e for e in errors), errors)
+        self.assertTrue(all(secret not in e for e in errors), errors)
+
+    def test_valid_and_empty_smtp_fields_are_accepted(self) -> None:
+        config = {
+            "feeds": [{"name": "Feed", "url": "https://example.com/rss"}],
+            "digest": {
+                "smtp_host": "smtp.example.com",
+                "smtp_user": "user+tag@example.com",
+                "smtp_pass": "secret",
+                "smtp_from": "from@example.com",
+                "smtp_to": "to.user@sub.example.com",
+            },
+        }
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].ok, results[0].errors)
+
+        config["digest"].update(
+            {
+                "smtp_host": "",
+                "smtp_user": "",
+                "smtp_from": "",
+                "smtp_to": "",
+            }
+        )
+        results = fetcher.validate_feeds(config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].ok, results[0].errors)
+
 
 if __name__ == "__main__":
     unittest.main()

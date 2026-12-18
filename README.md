@@ -141,6 +141,8 @@ Open **http://localhost:4747** — that's it. The container fetches feeds, clust
 
 ```bash
 python -m pip install -r requirements.txt
+# Optional semantic clustering (otherwise TF-IDF is used):
+python -m pip install -r requirements-embeddings.txt   # or: pip install ".[embeddings]"
 python rss_reader.py     # fetch + cluster + dashboard (no default item cap)
 python -m http.server 4747 --directory output
 ```
@@ -359,8 +361,9 @@ memory_whole/
 ├── feeds.example.yaml      # Example config for new users
 ├── Dockerfile              # Container image
 ├── docker-compose.yml      # One-command deployment
-├── pyproject.toml          # Project metadata
-├── requirements.txt        # Runtime dependencies
+├── pyproject.toml          # Project metadata (optional `embeddings` extra)
+├── requirements.txt        # Core runtime dependencies (TF-IDF default)
+├── requirements-embeddings.txt  # Optional sentence-transformers stack
 ├── requirements-dev.txt    # Dev/lint dependencies
 ├── scripts/
 │   ├── docker_up.sh        # Start via Compose
@@ -409,7 +412,7 @@ python -m pytest -q
 
 - **Python 3.10+**
 - **Runtime:** `feedparser`, `PyYAML`, `vaderSentiment`
-- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker); optional `sentence-transformers` (`requirements-embeddings.txt`) for semantic embeddings (disabled by `settings.embeddings: false` or `MW_USE_EMBEDDINGS=0`; the Docker image defaults to off and enables it with `WITH_EMBEDDINGS=1`)
+- **Clustering:** `scikit-learn`, `numpy` (installed automatically in Docker); optional `sentence-transformers` (`pip install ".[embeddings]"` or `requirements-embeddings.txt`) for semantic embeddings (disabled by `settings.embeddings: false` or `MW_USE_EMBEDDINGS=0`; the Docker image defaults to off and enables it with `WITH_EMBEDDINGS=1`)
 - **Docker** (optional, recommended for production)
 
 ## Troubleshooting

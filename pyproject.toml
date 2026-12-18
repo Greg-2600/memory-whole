@@ -24,11 +24,13 @@ dependencies = [
   "scikit-learn>=1.2.2",
   "numpy>=1.26.0",
   "rapidfuzz>=3.14.0",
-  "sentence-transformers>=5.5.1",
   "hdbscan>=0.8.44",
 ]
 
 [project.optional-dependencies]
+embeddings = [
+  "sentence-transformers>=5.5.1",
+]
 dev = [
   "black>=23.9.1",
   "ruff>=0.15.2",

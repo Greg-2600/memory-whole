@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import db
-from utils import first_non_empty
+from utils import first_non_empty, is_safe_http_url
 
 UNKNOWN_SOURCE = "Unknown"
 
@@ -69,7 +69,7 @@ def collect_markdown_sources(
         entries_scanned += 1
         link = first_non_empty(entry.get("link"), "")
         source = first_non_empty(entry.get("_feed_name"), "")
-        if not link or is_unattributed_source(source):
+        if not is_safe_http_url(link) or is_unattributed_source(source):
             continue
         if link in ambiguous:
             continue
@@ -105,11 +105,11 @@ def repair_legacy_sources(
         ambiguous_markdown_links=len(ambiguous),
     )
 
-    updates: list[tuple[str, int, str]] = []
+    updates: list[tuple[str, int, str | None]] = []
     cursor = conn.execute("SELECT id, url, source FROM headlines")
     for row in cursor:
         report.rows_inspected += 1
-        old_source = row["source"] or ""
+        old_source = row["source"]
         if not is_unattributed_source(old_source):
             continue
         report.legacy_rows += 1
@@ -129,7 +129,7 @@ def repair_legacy_sources(
         for new_source, headline_id, old_source in updates:
             cur = conn.execute(
                 """UPDATE headlines SET source = ?
-                   WHERE id = ? AND source = ?""",
+                   WHERE id = ? AND source IS ?""",
                 (new_source, headline_id, old_source),
             )
             report.rows_updated += cur.rowcount

@@ -52,12 +52,19 @@ def generate(
         silence_gaps = []
 
     # Framing analysis
-    framing_divergences = analyze_framing(
-        conn,
-        min_sources=2,
-        min_divergence=0.1,
-        lookback_days=window_days,
-    )
+    framing_cfg = cfg.get("framing", {})
+    if framing_cfg.get("enabled", True):
+        min_srcs = int(framing_cfg.get("min_sources", 3))
+        min_div = float(framing_cfg.get("min_divergence", 0.25))
+        framing_lookback = int(framing_cfg.get("lookback_days", 14))
+        framing_divergences = analyze_framing(
+            conn,
+            min_sources=min_srcs,
+            min_divergence=min_div,
+            lookback_days=framing_lookback,
+        )
+    else:
+        framing_divergences = []
 
     # Preload sparkline data per story
     sparklines: dict[int, list[int]] = {}

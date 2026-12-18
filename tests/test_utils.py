@@ -71,6 +71,69 @@ class TestSafeHttpUrl(unittest.TestCase):
                 self.assertFalse(is_safe_http_url(value))
                 self.assertEqual(safe_http_url(value, "fallback"), "fallback")
 
+    def test_accepts_mixed_case_schemes(self) -> None:
+        for value in (
+            "HTTP://example.com",
+            "HtTpS://example.com/path?q=1",
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value), value)
+
+    def test_rejects_mixed_case_dangerous_schemes(self) -> None:
+        for value in (
+            "JavaScript:alert(1)",
+            "DATA:text/html,<h1>hi</h1>",
+            "FILE:///etc/passwd",
+            "FTP://example.com/file",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value), "#")
+
+    def test_rejects_each_control_character_class(self) -> None:
+        for value in (
+            "https://example.com/\tbad",
+            "https://example.com/\rbad",
+            "https://example.com/\nbad",
+            "https://example.com/\x00bad",
+            "https://example.com/\x1fbad",
+            "https://example.com/\x7fbad",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value, "fallback"), "fallback")
+
+    def test_rejects_missing_host_variants(self) -> None:
+        for value in (
+            "http://",
+            "https://",
+            "http:///path",
+            "https://?q=1",
+            "https://#fragment",
+            "http:example.com/path",
+            "https:///missing-host",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value, "fallback"), "fallback")
+
+    def test_rejects_embedded_whitespace_but_trims_edges(self) -> None:
+        self.assertTrue(is_safe_http_url(" \t https://example.com/path \n"))
+        self.assertEqual(
+            safe_http_url(" \t https://example.com/path \n"),
+            "https://example.com/path",
+        )
+        for value in (
+            "https://example.com/a b",
+            "https://example.com/a\tb",
+            "https://example.com/a\nb",
+            "https://example.com/a\xa0b",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value), "#")
+
 
 class TestStripHtml(unittest.TestCase):
     def test_removes_tags(self) -> None:

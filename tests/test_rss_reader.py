@@ -809,6 +809,177 @@ class TestCliErrors(unittest.TestCase):
             fake_conn.close.assert_called_once()
 
 
+class TestCliMaintenance(unittest.TestCase):
+    """Tests for the --status and --dashboard-only CLI branches."""
+
+    def _write_config(self, root: Path) -> Path:
+        config_path = root / "feeds.yaml"
+        config_path.write_text(
+            "feeds:\n  - name: Example\n    url: https://example.com/rss\n",
+            encoding="utf-8",
+        )
+        return config_path
+
+    def _seed_database(self, output_dir: Path) -> tuple[int, int]:
+        import db as db_mod
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        conn = db_mod.connect(output_dir / "memory_whole.db")
+        try:
+            db_mod.init_db(conn)
+            active_sid = db_mod.create_story(
+                conn,
+                slug="active-story",
+                title="Active Maintenance Story",
+                first_seen="2026-01-01",
+                last_seen="2026-01-05",
+            )
+            gone_sid = db_mod.create_story(
+                conn,
+                slug="gone-story",
+                title="Gone Maintenance Story",
+                first_seen="2026-01-01",
+                last_seen="2026-01-02",
+            )
+            db_mod.upsert_headline(
+                conn,
+                url="https://example.com/active",
+                title="Active Headline",
+                source="Example Source",
+                published_at="2026-01-05",
+                first_seen="2026-01-05",
+                last_seen="2026-01-05",
+                summary="Summary.",
+            )
+            hid = conn.execute(
+                "SELECT id FROM headlines WHERE url = ?",
+                ("https://example.com/active",),
+            ).fetchone()["id"]
+            db_mod.assign_headline_to_story(conn, hid, active_sid)
+            db_mod.refresh_story(conn, active_sid)
+            conn.execute(
+                "UPDATE stories SET status = 'active', importance_score = 12.5 "
+                "WHERE id = ?",
+                (active_sid,),
+            )
+            conn.execute(
+                "UPDATE stories SET status = 'gone', peak_source_count = 5, "
+                "importance_score = 8.0 WHERE id = ?",
+                (gone_sid,),
+            )
+            conn.commit()
+            return active_sid, gone_sid
+        finally:
+            conn.close()
+
+    def test_status_prints_summary_without_fetching(self) -> None:
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            output_dir = root / "output"
+            config_path = self._write_config(root)
+            self._seed_database(output_dir)
+            stdout = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--status",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.fetcher.fetch_all_feeds") as mock_fetch,
+                patch("rss_reader.tracker.track_stories") as mock_track,
+                patch("rss_reader.dashboard.generate") as mock_dashboard,
+                patch("rss_reader.alerts.run_alerts") as mock_alerts,
+                patch("rss_reader.digest.run_digest") as mock_digest,
+                redirect_stdout(stdout),
+            ):
+                rss_reader.main()
+
+            output = stdout.getvalue()
+            self.assertIn("Headlines: 1  Stories: 2", output)
+            self.assertIn("Top stories:", output)
+            self.assertIn("[ACTIVE] Active Headline", output)
+            self.assertIn("(1 sources, score 12.5)", output)
+            self.assertIn("Disappeared:", output)
+            self.assertIn("[GONE]   Gone Maintenance Story", output)
+            self.assertIn("(peak 5 sources, last 2026-01-02)", output)
+            for mock in (
+                mock_fetch,
+                mock_track,
+                mock_dashboard,
+                mock_alerts,
+                mock_digest,
+            ):
+                mock.assert_not_called()
+
+    def test_status_handles_empty_database(self) -> None:
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            output_dir = root / "output"
+            config_path = self._write_config(root)
+            stdout = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--status",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.fetcher.fetch_all_feeds") as mock_fetch,
+                redirect_stdout(stdout),
+            ):
+                rss_reader.main()
+
+            self.assertEqual(stdout.getvalue().strip(), "Headlines: 0  Stories: 0")
+            mock_fetch.assert_not_called()
+
+    def test_dashboard_only_regenerates_pages_without_fetching(self) -> None:
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            output_dir = root / "output"
+            config_path = self._write_config(root)
+            active_sid, _ = self._seed_database(output_dir)
+            stdout = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--dashboard-only",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.fetcher.fetch_all_feeds") as mock_fetch,
+                patch("rss_reader.tracker.track_stories") as mock_track,
+                patch("rss_reader.alerts.run_alerts") as mock_alerts,
+                patch("rss_reader.digest.run_digest") as mock_digest,
+                redirect_stdout(stdout),
+            ):
+                rss_reader.main()
+
+            self.assertTrue((output_dir / "index.html").exists())
+            self.assertTrue((output_dir / f"story_{active_sid}.html").exists())
+            self.assertIn(
+                f"Dashboard written to: {output_dir / 'index.html'}",
+                stdout.getvalue(),
+            )
+            for mock in (mock_fetch, mock_track, mock_alerts, mock_digest):
+                mock.assert_not_called()
+
+
 class TestImportMarkdown(unittest.TestCase):
     """Tests for --import-markdown source attribution behavior."""
 

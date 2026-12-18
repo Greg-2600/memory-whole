@@ -1,6 +1,8 @@
 """Tests for disappearance alerts."""
 
+import json
 import sqlite3
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import db
@@ -161,6 +163,28 @@ class TestSendWebhook:
             assert send_webhook(url, {"key": "val"}) is False
         mock_urlopen.assert_not_called()
 
+    @patch("alerts.urllib.request.urlopen")
+    def test_non_2xx_status_returns_false(self, mock_urlopen):
+        for status in (302, 404, 500):
+            mock_resp = MagicMock()
+            mock_resp.status = status
+            mock_resp.__enter__ = lambda s: mock_resp
+            mock_resp.__exit__ = MagicMock(return_value=False)
+            mock_urlopen.return_value = mock_resp
+
+            assert (
+                send_webhook("https://example.com/hook", {"key": "val"}) is False
+            ), f"expected status {status} to fail"
+        assert mock_urlopen.call_count == 3
+
+    @patch(
+        "alerts.urllib.request.urlopen",
+        side_effect=urllib.error.URLError("connection refused"),
+    )
+    def test_url_error_returns_false(self, mock_urlopen):
+        assert send_webhook("https://example.com/hook", {"key": "val"}) is False
+        mock_urlopen.assert_called_once()
+
 
 class TestRunAlerts:
     def test_disabled_config(self):
@@ -208,6 +232,83 @@ class TestRunAlerts:
         count = run_alerts(conn, config)
         assert count == 0
         mock_ntfy.assert_not_called()
+
+    @patch("alerts.urllib.request.urlopen")
+    def test_sends_webhook_on_disappearance(self, mock_urlopen, tmp_path):
+        conn = sqlite3.connect(tmp_path / "alerts.db")
+        conn.row_factory = sqlite3.Row
+        db.init_db(conn)
+        init_alert_tables(conn)
+        sid = _insert_gone_story(
+            conn, "vanished-webhook", "Vanished Webhook Story", peak=5
+        )
+
+        mock_resp = MagicMock()
+        mock_resp.status = 204
+        mock_resp.__enter__ = lambda s: mock_resp
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_resp
+
+        config = {
+            "alerts": {
+                "enabled": True,
+                "webhook_url": "https://example.com/hook",
+                "min_peak_sources": 3,
+            }
+        }
+        try:
+            count = run_alerts(conn, config)
+            assert count == 1
+            mock_urlopen.assert_called_once()
+            req = mock_urlopen.call_args[0][0]
+            assert req.full_url == "https://example.com/hook"
+            assert req.get_method() == "POST"
+            assert req.get_header("Content-type") == "application/json"
+            payload = json.loads(req.data.decode("utf-8"))
+            assert payload["event"] == "story_disappeared"
+            assert payload["story_id"] == sid
+            assert payload["title"] == "Vanished Webhook Story"
+            assert payload["peak_source_count"] == 5
+            assert payload["first_seen"] == "2025-01-01"
+            assert payload["last_seen"] == "2025-01-05"
+
+            row = conn.execute(
+                "SELECT story_id FROM alerted_stories WHERE story_id = ?", (sid,)
+            ).fetchone()
+            assert row is not None
+        finally:
+            conn.close()
+
+    @patch(
+        "alerts.urllib.request.urlopen",
+        side_effect=urllib.error.URLError("network down"),
+    )
+    def test_failed_delivery_still_marks_alerted(self, mock_urlopen):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "failed", "Failed Delivery Story", peak=5)
+
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "webhook_url": "https://example.com/hook",
+                "min_peak_sources": 3,
+            }
+        }
+        try:
+            assert run_alerts(conn, config) == 0
+            assert mock_urlopen.call_count == 2
+
+            row = conn.execute(
+                "SELECT story_id FROM alerted_stories WHERE story_id = ?", (sid,)
+            ).fetchone()
+            assert row is not None
+
+            # A later run must not retry delivery for the already-alerted story.
+            assert run_alerts(conn, config) == 0
+            assert mock_urlopen.call_count == 2
+        finally:
+            conn.close()
 
 
 class TestDisappearanceEvent:

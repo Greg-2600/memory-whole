@@ -10,6 +10,9 @@ framing, alert, and digest outputs.
 | Path | Purpose |
 |---|---|
 | `rss_reader.py` | CLI entry point (`python rss_reader.py`) and pipeline orchestration |
+| `markdown_io.py` | Markdown digest formatting, writing, and parsing helpers (re-exported from `rss_reader.py`) |
+| `legacy_ui.py` | Legacy HTML calendar and review UI generators (re-exported from `rss_reader.py`) |
+| `repair.py` | Legacy source attribution repair from Markdown digests |
 | `fetcher.py` | Feed config validation, RSS/Atom fetching with retries, SQLite upserts |
 | `db.py` | SQLite schema, queries, story state, daily snapshots |
 | `tracker.py` | Story tracking and lifecycle (`active` / `fading` / `gone`) |
@@ -69,7 +72,8 @@ tests that require live network access or downloads.
 - Avoid time-sensitive assertions; use fixed dates or freezes where relevant.
 - Add or update tests for every behaviour change, including fallback paths and
   CLI/config edge cases.
-- Run the full suite before committing; the current suite has 139 passing tests.
+- Run the full suite before committing; the current suite has 234 passing tests
+  plus 34 subtests.
 
 ## Documentation conventions
 

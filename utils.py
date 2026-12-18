@@ -22,20 +22,27 @@ def slugify(value: str) -> str:
     return value or "item"
 
 
-def safe_http_url(value: Any, fallback: str = "#") -> str:
-    """Return *value* only when it is an http(s) URL, otherwise *fallback*."""
+def is_safe_http_url(value: Any) -> bool:
+    """Return True when *value* is a non-empty http(s) URL without controls."""
     if not isinstance(value, str):
-        return fallback
+        return False
     candidate = value.strip()
-    if not candidate or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
-        return fallback
+    if not candidate:
+        return False
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        return False
     try:
         parsed = urlsplit(candidate)
     except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
+def safe_http_url(value: Any, fallback: str = "#") -> str:
+    """Return *value* only when it is an http(s) URL, otherwise *fallback*."""
+    if not isinstance(value, str) or not is_safe_http_url(value):
         return fallback
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        return fallback
-    return candidate
+    return value.strip()
 
 
 def strip_html(value: str) -> str:

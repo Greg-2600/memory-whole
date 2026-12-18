@@ -91,6 +91,53 @@ class TestFetchAllFeeds(unittest.TestCase):
         conn.close()
 
     @patch("fetcher.feedparser.parse")
+    def test_skips_items_with_invalid_links(self, mock_parse: MagicMock) -> None:
+        """Entries with non-http(s), control, or blank links are never stored."""
+        published = _recent_published_parsed(1)
+        entries = []
+        for title, link in [
+            ("Valid Story", "https://example.com/valid"),
+            ("JavaScript Link", "javascript:alert(1)"),
+            ("Data Link", "data:text/html,<h1>hi</h1>"),
+            ("File Link", "file:///etc/passwd"),
+            ("FTP Link", "ftp://example.com/file"),
+            ("Blank Link", "   "),
+            ("Control Link", "https://example.com/\x00bad"),
+        ]:
+            entry = MagicMock()
+            entry.get = lambda key, default=None, title=title, link=link: {
+                "title": title,
+                "link": link,
+                "summary": "A test summary.",
+                "content": None,
+                "description": "A test description.",
+                "published_parsed": published,
+            }.get(key, default)
+            entries.append(entry)
+
+        mock_result = MagicMock()
+        mock_result.entries = entries
+        mock_result.bozo = False
+        mock_parse.return_value = mock_result
+
+        conn = _make_conn()
+        config = {
+            "feeds": [{"name": "Mixed Feed", "url": "http://example.com/rss"}],
+            "settings": {},
+        }
+        count, health = fetcher.fetch_all_feeds(conn, config, max_items=10)
+        conn.commit()
+
+        self.assertEqual(count, 1)
+        self.assertTrue(health[0].ok)
+        self.assertEqual(health[0].invalid_link_items, 6)
+        rows = conn.execute("SELECT url, title FROM headlines").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], "https://example.com/valid")
+        self.assertEqual(rows[0]["title"], "Valid Story")
+        conn.close()
+
+    @patch("fetcher.feedparser.parse")
     def test_skips_feeds_without_url(self, mock_parse: MagicMock) -> None:
         conn = _make_conn()
         config = {

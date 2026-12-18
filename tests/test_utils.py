@@ -7,7 +7,9 @@ from utils import (
     color_for_source,
     favicon_for_source,
     first_non_empty,
+    is_safe_http_url,
     item_datetime,
+    safe_http_url,
     slugify,
     strip_html,
     summarize_text,
@@ -26,6 +28,48 @@ class TestSlugify(unittest.TestCase):
 
     def test_whitespace(self) -> None:
         self.assertEqual(slugify("  lots   of   spaces  "), "lots-of-spaces")
+
+
+class TestSafeHttpUrl(unittest.TestCase):
+    def test_accepts_http_and_https(self) -> None:
+        for value in (
+            "http://example.com",
+            "https://example.com/path?q=1#frag",
+            "  https://example.com/trimmed  ",
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value), value.strip())
+
+    def test_rejects_non_http_schemes(self) -> None:
+        for value in (
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+            "mailto:someone@example.com",
+            "//example.com/protocol-relative",
+            "https:///missing-host",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value), "#")
+                self.assertEqual(safe_http_url(value, ""), "")
+
+    def test_rejects_blank_control_and_non_string_values(self) -> None:
+        for value in (
+            "",
+            "   ",
+            "https://example.com/\x00bad",
+            "https://example.com/\nline",
+            "https://example.com/a b",
+            None,
+            123,
+            ["https://example.com"],
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(is_safe_http_url(value))
+                self.assertEqual(safe_http_url(value, "fallback"), "fallback")
 
 
 class TestStripHtml(unittest.TestCase):

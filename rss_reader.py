@@ -56,6 +56,7 @@ from markdown_io import (  # noqa: F401
 from utils import (
     DEFAULT_USER_AGENT,
     first_non_empty,
+    is_safe_http_url,
     item_datetime,
     strip_html,
 )
@@ -265,6 +266,8 @@ def backpopulate_daily(
                     parsed = feedparser.parse(url)
                 item = None
                 for item in parsed.entries[:max_items]:
+                    if not is_safe_http_url(item.get("link")):
+                        continue
                     dt_item = item_datetime(item)
                     if dt_item is None:
                         continue
@@ -528,9 +531,11 @@ def main() -> None:  # pylint: disable=too-many-locals
             today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
             imported = 0
             skipped_legacy = 0
+            skipped_invalid_links = 0
             for e in iter_entries_from_markdown(output_dir):
                 link = first_non_empty(e.get("link"), "")
-                if not link:
+                if not is_safe_http_url(link):
+                    skipped_invalid_links += 1
                     continue
                 title = first_non_empty(e.get("title"), "Untitled")
                 source = first_non_empty(e.get("_feed_name"), "Unknown")
@@ -561,6 +566,11 @@ def main() -> None:  # pylint: disable=too-many-locals
                 print(
                     f"Skipped {skipped_legacy} legacy markdown entries with digest "
                     "pseudo-sources (real outlet unavailable)"
+                )
+            if skipped_invalid_links:
+                print(
+                    f"Skipped {skipped_invalid_links} markdown entries "
+                    "with invalid links"
                 )
             # Track after import — use wide window to capture all historical data
             story_events = tracker.track_stories(

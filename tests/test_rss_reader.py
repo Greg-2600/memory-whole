@@ -249,6 +249,29 @@ class TestMarkdown(unittest.TestCase):
 
         self.assertIn("- Source: Fallback Feed", output)
 
+    def test_markdown_for_feed_omits_invalid_links(self) -> None:
+        """Invalid links are not emitted as raw Markdown links."""
+        for link in (
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+            "   ",
+            "https://example.com/bad\nline",
+        ):
+            with self.subTest(link=link):
+                entry = {
+                    "title": "Crafted Headline",
+                    "link": link,
+                    "summary": "Summary text.",
+                    "published_parsed": dt.datetime(2026, 2, 20, 1, 2, 3).timetuple(),
+                }
+                output = markdown_for_feed(
+                    "Fallback Feed", "https://example.com/rss", [entry]
+                )
+                self.assertIn("## Crafted Headline", output)
+                self.assertNotIn("- Link:", output)
+                self.assertNotIn(link, output)
+
 
 class TestBackpopulateDaily(unittest.TestCase):
     """Tests for merged daily markdown backpopulation."""
@@ -401,6 +424,76 @@ class TestBackpopulateDaily(unittest.TestCase):
 
         self.assertEqual(count, 1)
         self.assertEqual(alive_before_next, [False, False])
+
+    def test_backpopulate_daily_skips_invalid_links(self) -> None:
+        """Entries with unsafe links are skipped before staging Markdown."""
+        published = dt.datetime(2026, 2, 22, 10, 0, 0).timetuple()
+        entries = [
+            {
+                "title": "Good Story",
+                "link": "https://example.com/good",
+                "summary": "Good summary.",
+                "published_parsed": published,
+            },
+            {
+                "title": "JavaScript Story",
+                "link": "javascript:alert(1)",
+                "summary": "Bad link.",
+                "published_parsed": published,
+            },
+            {
+                "title": "Data Story",
+                "link": "data:text/html,hi",
+                "summary": "Bad link.",
+                "published_parsed": published,
+            },
+            {
+                "title": "File Story",
+                "link": "file:///etc/passwd",
+                "summary": "Bad link.",
+                "published_parsed": published,
+            },
+            {
+                "title": "Blank Story",
+                "link": "   ",
+                "summary": "Bad link.",
+                "published_parsed": published,
+            },
+            {
+                "title": "Control Story",
+                "link": "https://example.com/\x00bad",
+                "summary": "Bad link.",
+                "published_parsed": published,
+            },
+        ]
+        parsed = SimpleNamespace(entries=entries)
+        config = {
+            "feeds": [{"name": "Outlet", "url": "https://example.com/rss"}],
+            "settings": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch("rss_reader.feedparser.parse", return_value=parsed):
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 1)
+            content = (output_dir / "daily-news-2026-02-22.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("Good Story", content)
+            self.assertIn("- Link: https://example.com/good", content)
+            for invalid in (
+                "javascript:",
+                "data:",
+                "file:",
+                "etc/passwd",
+                "JavaScript Story",
+                "Data Story",
+                "File Story",
+                "Blank Story",
+                "Control Story",
+            ):
+                self.assertNotIn(invalid, content)
 
     def test_backpopulate_daily_stages_and_sorts_entries_per_date(self) -> None:
         """Each date is rendered from only its own staged entries, newest first."""
@@ -716,6 +809,64 @@ class TestImportMarkdown(unittest.TestCase):
             self.assertEqual(rows[0]["source"], "Real Outlet")
             self.assertIn(
                 "Skipped 1 legacy markdown entries with digest pseudo-sources",
+                stdout.getvalue(),
+            )
+
+    def test_import_markdown_skips_invalid_links(self) -> None:
+        """Imported Markdown entries with non-http(s) links are skipped."""
+        import db as db_mod
+        import rss_reader
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            output_dir = root / "output"
+            output_dir.mkdir()
+            config_path = root / "feeds.yaml"
+            config_path.write_text(
+                "feeds:\n  - name: Example\n    url: https://example.com/rss\n",
+                encoding="utf-8",
+            )
+            (output_dir / "daily-news-2026-06-01.md").write_text(
+                "# Daily RSS Digest - 2026-06-01\n\n"
+                "## Bad Link Story\n\n"
+                "- Published: 2026-06-01 12:00:00 UTC\n"
+                "- Source: Real Outlet\n"
+                "- Link: javascript:alert(1)\n\n"
+                "Bad summary.\n\n"
+                "## Good Story\n\n"
+                "- Published: 2026-06-01 13:00:00 UTC\n"
+                "- Source: Real Outlet\n"
+                "- Link: https://real.example/good\n\n"
+                "Good summary.\n",
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            argv = [
+                "rss_reader.py",
+                "--config",
+                str(config_path),
+                "--output-dir",
+                str(output_dir),
+                "--import-markdown",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("rss_reader.tracker.track_stories", return_value=[]),
+                patch("rss_reader.dashboard.generate"),
+                redirect_stdout(stdout),
+            ):
+                rss_reader.main()
+
+            conn = db_mod.connect(output_dir / "memory_whole.db")
+            rows = conn.execute("SELECT url, source FROM headlines").fetchall()
+            conn.close()
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["url"], "https://real.example/good")
+            self.assertEqual(rows[0]["source"], "Real Outlet")
+            self.assertIn(
+                "Skipped 1 markdown entries with invalid links",
                 stdout.getvalue(),
             )
 

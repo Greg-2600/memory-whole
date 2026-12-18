@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterator
 
-from utils import first_non_empty, item_datetime, summarize_text
+from utils import first_non_empty, is_safe_http_url, item_datetime, summarize_text
 
 
 def markdown_for_feed(
@@ -46,6 +46,8 @@ def markdown_for_feed(
     for entry in entries:
         title = html.unescape(first_non_empty(entry.get("title"), "Untitled"))
         link = first_non_empty(entry.get("link"), "")
+        if not is_safe_http_url(link):
+            link = ""
         content_value = ""
         if isinstance(entry.get("content"), list) and entry.get("content"):
             first_content = entry["content"][0]
@@ -123,9 +125,10 @@ def _compact_markdown_entry(
         "",
     )
     summary = summarize_text(raw_text, max_sentences=max_sentences, max_words=max_words)
+    link = first_non_empty(entry.get("link"), "")
     compact: dict[str, Any] = {
         "title": entry.get("title"),
-        "link": first_non_empty(entry.get("link"), ""),
+        "link": link if is_safe_http_url(link) else "",
         "summary": summary,
         "_feed_name": feed_name,
     }

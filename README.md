@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/docker-ready-2496ed?logo=docker&logoColor=white" alt="Docker">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/feeds-27%20sources-orange" alt="Feeds">
-  <img src="https://img.shields.io/badge/tests-139%20passing-brightgreen?logo=pytest&logoColor=white" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-234%20passing-brightgreen?logo=pytest&logoColor=white" alt="Tests">
 </p>
 
 ---
@@ -74,7 +74,8 @@ Each feed is classified by political lean (`left`, `center-left`, `center`, `cen
 |---|---|
 | `fetcher.py` | Pulls RSS/Atom feeds, validates config, tracks per-feed health, upserts into SQLite |
 | `db.py` | Schema, queries, daily snapshots — the permanent memory |
-| `tracker.py` | Clusters headlines via TF-IDF + DBSCAN, manages story lifecycle, detects merge events |
+| `tracker.py` | Manages story lifecycle and detects merge events |
+| `clustering.py` | Clusters headlines via TF-IDF or optional embeddings with HDBSCAN/DBSCAN |
 | `dashboard.py` | Generates the 7-tab HTML dashboard with tiered story layout, dark mode, and mobile support |
 | `silence.py` | Detects stories covered by one political side but ignored by the other |
 | `framing.py` | Detects sentiment divergence — same story, different tone left vs. right |
@@ -377,7 +378,8 @@ memory_whole/
 ├── rss_reader.py           # CLI entry point — orchestrates the full pipeline
 ├── fetcher.py              # RSS fetch + normalize + store
 ├── db.py                   # SQLite schema, queries, snapshots
-├── tracker.py              # TF-IDF + DBSCAN clustering, story lifecycle
+├── tracker.py              # Story lifecycle tracking and merge detection
+├── clustering.py           # Hybrid lexical/semantic story clustering
 ├── dashboard.py            # HTML dashboard generator (7 tabs, tiered layout)
 ├── silence.py              # Silence gap detection (left vs. right coverage)
 ├── framing.py              # Sentiment divergence (VADER, left vs. right tone)
@@ -402,16 +404,25 @@ memory_whole/
 │   ├── container_cron      # Cron schedule (every 2 hours)
 │   ├── run.sh              # Helper for common operations
 │   └── ...
-├── tests/                  # 139 tests (pytest)
-│   ├── test_db.py
-│   ├── test_fetcher.py
-│   ├── test_tracker.py
-│   ├── test_dashboard.py
-│   ├── test_silence.py
-│   ├── test_framing.py
+├── tests/                  # 234 tests + 34 subtests (pytest)
 │   ├── test_alerts.py
+│   ├── test_clustering.py
+│   ├── test_container_infra.py
+│   ├── test_dashboard.py
+│   ├── test_db.py
+│   ├── test_detect.py
 │   ├── test_digest.py
-│   └── ...
+│   ├── test_fetcher.py
+│   ├── test_framing.py
+│   ├── test_from_markdown.py
+│   ├── test_legacy_ui.py
+│   ├── test_markdown_io.py
+│   ├── test_packaging.py
+│   ├── test_repair.py
+│   ├── test_rss_reader.py
+│   ├── test_silence.py
+│   ├── test_tracker.py
+│   └── test_utils.py
 └── output/                 # Generated artifacts (gitignored)
 ```
 
@@ -426,7 +437,7 @@ python -m black .
 # Lint + static analysis
 python -m ruff check .
 
-# Test (139 tests)
+# Test (234 tests + 34 subtests)
 python -m pytest tests/ -v
 ```
 

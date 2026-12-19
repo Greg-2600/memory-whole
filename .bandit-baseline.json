@@ -1,0 +1,51 @@
+{
+  "errors": [],
+  "generated_at": "2026-12-19T03:12:00Z",
+  "results": [
+    {
+      "code": "552             return record.get(key)\n553         except Exception:  # pragma: no cover - very defensive\n554             pass\n555     try:\n",
+      "col_offset": 8,
+      "end_col_offset": 16,
+      "filename": "./clustering.py",
+      "issue_confidence": "HIGH",
+      "issue_cwe": {
+        "id": 703,
+        "link": "https://cwe.mitre.org/data/definitions/703.html"
+      },
+      "issue_severity": "LOW",
+      "issue_text": "Try, Except, Pass detected.",
+      "line_number": 553,
+      "line_range": [
+        553,
+        554
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b110_try_except_pass.html",
+      "test_id": "B110",
+      "test_name": "try_except_pass"
+    },
+    {
+      "code": "136     return conn.execute(\n137         f\"\"\"SELECT id, url, title, source, published_at,\n138                    first_seen, last_seen, {summary_select}, story_id\n139             FROM headlines\n140             WHERE last_seen >= date(?, ? || ' days')\n141             ORDER BY last_seen DESC\"\"\",\n142         params,\n",
+      "col_offset": 12,
+      "end_col_offset": 42,
+      "filename": "./db.py",
+      "issue_confidence": "MEDIUM",
+      "issue_cwe": {
+        "id": 89,
+        "link": "https://cwe.mitre.org/data/definitions/89.html"
+      },
+      "issue_severity": "MEDIUM",
+      "issue_text": "Possible SQL injection vector through string-based query construction.",
+      "line_number": 137,
+      "line_range": [
+        137,
+        138,
+        139,
+        140,
+        141
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b608_hardcoded_sql_expressions.html",
+      "test_id": "B608",
+      "test_name": "hardcoded_sql_expressions"
+    }
+  ]
+}

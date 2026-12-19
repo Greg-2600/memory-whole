@@ -271,6 +271,64 @@ class TestLeanForSource(unittest.TestCase):
         self.assertEqual(lean_for_source("Reuters World"), "center")
         self.assertEqual(lean_for_source("Unknown Source"), "unknown")
 
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(lean_for_source(""), "unknown")
+        self.assertEqual(lean_for_source("   "), "unknown")
+        self.assertEqual(lean_for_source("Nürnberg News"), "unknown")
+        self.assertEqual(lean_for_source("CNN — Breaking"), "center-left")
+
+
+class TestFaviconEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(favicon_for_source(""), "")
+        self.assertIn("nytimes.com", favicon_for_source("NY Times — Nürnberg"))
+        self.assertIn("example.com", favicon_for_source("???"))
+
+
+class TestColorForSourceEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(color_for_source(""), "#6b7280")
+        self.assertEqual(color_for_source("   "), "#6b7280")
+        self.assertEqual(color_for_source("Nürnberg CNN"), "#cc0000")
+
+
+class TestSlugifyEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(slugify(""), "item")
+        self.assertEqual(slugify("   "), "item")
+        self.assertEqual(slugify("Nürnberg 2026!"), "n-rnberg-2026")
+        self.assertEqual(slugify("🎉 Party"), "party")
+
+
+class TestStripHtmlEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(strip_html(""), "")
+        self.assertEqual(strip_html("   "), "")
+        self.assertEqual(strip_html("<p>Grüße &amp; Welt</p>"), "Grüße & Welt")
+
+
+class TestSummarizeTextEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(summarize_text(""), "")
+        self.assertEqual(summarize_text("   "), "")
+        self.assertEqual(
+            summarize_text("Grüße aus Nürnberg! Schöner Tag."),
+            "Grüße aus Nürnberg! Schöner Tag.",
+        )
+
+
+class TestFirstNonEmptyEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertEqual(first_non_empty(), "")
+        self.assertEqual(first_non_empty(None, "", "   "), "")
+        self.assertEqual(first_non_empty(None, "", "  Grüße  "), "Grüße")
+
+
+class TestItemDatetimeEdgeCases(unittest.TestCase):
+    def test_edge_cases_and_unicode(self) -> None:
+        self.assertIsNone(item_datetime({"published_parsed": (2026, 13, 1, 0, 0, 0)}))
+        self.assertIsNone(item_datetime({"published_parsed": "not-a-tuple"}))
+
 
 if __name__ == "__main__":
     unittest.main()

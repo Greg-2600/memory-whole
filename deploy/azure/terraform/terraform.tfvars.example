@@ -1,0 +1,10 @@
+resource_group_name  = "replace-with-existing-resource-group"
+public_ip_name      = "replace-with-existing-public-ip-name"
+hostname            = "memory-whole.westcountytech.com"
+compose_project_dir = "/opt/memory-whole"
+app_port            = 4747
+location            = "northcentralus"
+tags = {
+  Project   = "memory-whole"
+  ManagedBy = "terraform"
+}

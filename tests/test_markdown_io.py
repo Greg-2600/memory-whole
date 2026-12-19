@@ -53,6 +53,96 @@ def test_markdown_for_feed_handles_empty_entries_and_metadata_fallbacks() -> Non
     assert "- Link:" not in minimal
 
 
+def test_markdown_for_feed_falls_back_for_malformed_content_values() -> None:
+    """Non-dict or empty content values fall back to summary/description."""
+    ignored_content = markdown_io.markdown_for_feed(
+        "Feed",
+        "https://example.com/rss",
+        [
+            {
+                "title": "Raw Content",
+                "content": ["not-a-dict"],
+                "summary": "<p>Summary wins.</p>",
+            }
+        ],
+    )
+    assert "Summary wins." in ignored_content
+    assert "not-a-dict" not in ignored_content
+
+    empty_content = markdown_io.markdown_for_feed(
+        "Feed",
+        "https://example.com/rss",
+        [
+            {
+                "title": "Empty Content",
+                "content": [],
+                "description": "<p>Description used.</p>",
+            }
+        ],
+    )
+    assert "Description used." in empty_content
+
+
+def test_markdown_for_feed_uses_updated_parsed_for_undated_entries() -> None:
+    """Entries without published_parsed fall back to updated_parsed."""
+    entry = {
+        "title": "Updated Story",
+        "link": "https://example.com/updated",
+        "description": "<p>Fresh text.</p>",
+        "updated_parsed": dt.datetime(2026, 3, 1, 8, 15, 0).timetuple(),
+    }
+
+    output = markdown_io.markdown_for_feed("Feed", "https://example.com/rss", [entry])
+
+    assert "- Published: 2026-03-01 08:15:00 UTC" in output
+    assert "Fresh text." in output
+
+
+def test_round_trip_drops_unsafe_links_and_missing_metadata(tmp_path: Path) -> None:
+    """Unsafe links are stripped on write and missing metadata stays absent."""
+    entries = [
+        {
+            "title": "Unsafe &amp; Malicious",
+            "link": "javascript:alert(1)",
+            "summary": "Dangerous link story.",
+            "published_parsed": dt.datetime(2026, 4, 1, 9, 0, 0).timetuple(),
+        },
+        {
+            "title": "Description Only",
+            "description": "<p>No date, no link.</p>",
+        },
+    ]
+
+    content = markdown_io.markdown_for_feed(
+        "Daily RSS Digest - 2026-04-01", "multiple", entries
+    )
+    digest = tmp_path / "daily-news-2026-04-01.md"
+    markdown_io.write_markdown(digest, content)
+
+    assert "javascript:" not in digest.read_text(encoding="utf-8")
+    assert markdown_io.load_entries_from_markdown(tmp_path) == [
+        {
+            "title": "Unsafe & Malicious",
+            "summary": "Dangerous link story.",
+            "_feed_name": "Daily RSS Digest - 2026-04-01",
+            "published_parsed": (2026, 4, 1, 9, 0, 0, 0, 0, 0),
+        },
+        {
+            "title": "Description Only",
+            "summary": "No date, no link.",
+            "_feed_name": "Daily RSS Digest - 2026-04-01",
+        },
+    ]
+
+
+def test_empty_digest_round_trip_yields_no_entries(tmp_path: Path) -> None:
+    """A digest without items round-trips into zero entries."""
+    content = markdown_io.markdown_for_feed("Empty Feed", "https://example.com/rss", [])
+    markdown_io.write_markdown(tmp_path / "daily-news-2026-04-02.md", content)
+
+    assert markdown_io.load_entries_from_markdown(tmp_path) == []
+
+
 def test_parse_markdown_section_ignores_malformed_and_missing_metadata() -> None:
     entry = markdown_io._parse_markdown_section(
         [
@@ -80,6 +170,22 @@ def test_parse_markdown_section_defaults_empty_section_title() -> None:
         "title": "Untitled",
         "summary": "",
     }
+
+
+def test_parse_markdown_section_ignores_empty_metadata_and_bad_dates() -> None:
+    """Empty metadata values and impossible calendar dates are dropped."""
+    entry = markdown_io._parse_markdown_section(
+        [
+            "Title",
+            "- Published: 2026-02-30 12:00:00 UTC",
+            "- Source: ",
+            "- Link:   ",
+            "",
+            "Body.",
+        ]
+    )
+
+    assert entry == {"title": "Title", "summary": "Body."}
 
 
 def test_write_markdown_creates_parents_and_normalizes_trailing_newline(
@@ -156,6 +262,15 @@ def test_iter_entries_from_missing_and_empty_directories(tmp_path: Path) -> None
     assert markdown_io.load_entries_from_markdown(empty) == []
 
 
+def test_iter_entries_treats_file_path_as_missing(tmp_path: Path) -> None:
+    """Passing a file instead of a directory is handled like a missing dir."""
+    digest = tmp_path / "daily-news-2026-05-03.md"
+    digest.write_text("## Real Story\n\nFound.\n", encoding="utf-8")
+
+    assert list(markdown_io.iter_entries_from_markdown(digest)) == []
+    assert markdown_io.load_entries_from_markdown(digest) == []
+
+
 def test_iter_entries_reads_markdown_files_in_sorted_order(tmp_path: Path) -> None:
     for day, title in (("2026-02-19", "Second"), ("2026-02-18", "First")):
         (tmp_path / f"daily-news-{day}.md").write_text(
@@ -167,6 +282,63 @@ def test_iter_entries_reads_markdown_files_in_sorted_order(tmp_path: Path) -> No
     ]
 
     assert titles == ["First", "Second"]
+
+
+def test_iter_entries_keeps_triple_hash_lines_in_body(tmp_path: Path) -> None:
+    """Only `## ` headings split sections; `###` stays part of the summary."""
+    (tmp_path / "digest.md").write_text(
+        "## Story\n\n### Sub heading\n\nBody.\n", encoding="utf-8"
+    )
+
+    assert markdown_io.load_entries_from_markdown(tmp_path) == [
+        {"title": "Story", "summary": "### Sub heading\n\nBody."}
+    ]
+
+
+def test_iter_entries_handles_missing_header_and_empty_titles(
+    tmp_path: Path,
+) -> None:
+    """Files may start directly with a section; blank headings keep empty titles."""
+    (tmp_path / "no-header.md").write_text(
+        "## Direct Story\n\nBody.\n", encoding="utf-8"
+    )
+    (tmp_path / "empty-heading.md").write_text(
+        "## \n\nOrphan body.\n", encoding="utf-8"
+    )
+
+    entries = markdown_io.load_entries_from_markdown(tmp_path)
+
+    assert entries == [
+        {"title": "", "summary": "Orphan body."},
+        {"title": "Direct Story", "summary": "Body."},
+    ]
+
+
+def test_iter_entries_skips_sectionless_files_and_subdirectories(
+    tmp_path: Path,
+) -> None:
+    """Front matter alone yields nothing and nested directories are not scanned."""
+    (tmp_path / "front-matter-only.md").write_text(
+        """# Daily RSS Digest - 2026-05-01
+
+Source: https://example.com/rss
+
+Generated: 2026-05-01 00:00:00 UTC
+""",
+        encoding="utf-8",
+    )
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "daily-news-2026-04-30.md").write_text(
+        "## Nested Story\n\nShould not be scanned.\n", encoding="utf-8"
+    )
+    (tmp_path / "daily-news-2026-05-02.md").write_text(
+        "## Real Story\n\nFound.\n", encoding="utf-8"
+    )
+
+    assert markdown_io.load_entries_from_markdown(tmp_path) == [
+        {"title": "Real Story", "summary": "Found."}
+    ]
 
 
 def test_compact_markdown_entry_uses_content_and_updated_date() -> None:
@@ -189,6 +361,54 @@ def test_compact_markdown_entry_uses_content_and_updated_date() -> None:
         "summary": "Content text.",
         "_feed_name": "Outlet",
         "published_parsed": dt.datetime(2026, 2, 21, 10, 0, 0).timetuple(),
+    }
+
+
+def test_compact_markdown_entry_falls_back_for_malformed_content() -> None:
+    """Non-dict content, unsafe links and missing dates degrade gracefully."""
+    compact = markdown_io._compact_markdown_entry(
+        {
+            "title": "Story",
+            "link": "javascript:alert(1)",
+            "content": ["not-a-dict"],
+            "description": "<p>Description text.</p>",
+        },
+        "Outlet",
+        max_sentences=2,
+        max_words=80,
+    )
+
+    assert compact == {
+        "title": "Story",
+        "link": "",
+        "summary": "Description text.",
+        "_feed_name": "Outlet",
+    }
+
+
+def test_compact_markdown_entry_prefers_published_over_updated() -> None:
+    """published_parsed wins over updated_parsed; empty content falls back."""
+    published = dt.datetime(2026, 2, 20, 1, 2, 3).timetuple()
+    compact = markdown_io._compact_markdown_entry(
+        {
+            "title": "Story",
+            "link": "https://example.com/1",
+            "content": [],
+            "summary": "<p>Summary text.</p>",
+            "published_parsed": published,
+            "updated_parsed": dt.datetime(2026, 2, 21, 10, 0, 0).timetuple(),
+        },
+        "Outlet",
+        max_sentences=2,
+        max_words=80,
+    )
+
+    assert compact == {
+        "title": "Story",
+        "link": "https://example.com/1",
+        "summary": "Summary text.",
+        "_feed_name": "Outlet",
+        "published_parsed": published,
     }
 
 
@@ -284,6 +504,47 @@ def test_write_multi_source_md_sanitizes_unsafe_links_and_escapes_labels(
     assert "- Untitled — Outlet D — 2026-02-18" in rendered
     assert "javascript:" not in rendered.lower()
     assert "data:" not in rendered.lower()
+
+
+def test_write_multi_source_md_defaults_sorting_and_link_only_items(
+    tmp_path: Path,
+) -> None:
+    """Clusters sort by score and missing metrics fall back to defaults."""
+    markdown_io.write_multi_source_md(
+        [
+            {"rep_title": "Low", "score": 0.5, "items": []},
+            {
+                "rep_title": "High",
+                "score": 1.5,
+                "items": [
+                    {
+                        "link": "https://example.com/x",
+                        "feed": "Outlet A",
+                        "date": "2026-02-18",
+                    }
+                ],
+            },
+            {},
+        ],
+        tmp_path,
+    )
+
+    rendered = (tmp_path / "multi_source_stories.md").read_text(encoding="utf-8")
+
+    assert rendered.index("## High") < rendered.index("## Low")
+    assert rendered.index("## Low") < rendered.index("## Story")
+    assert "- Score: 1.500" in rendered
+    assert "- Score: 0.500" in rendered
+    assert "- Score: 0.000" in rendered
+    assert "- Mentions: 0" in rendered
+    assert "- Sources: \n" in rendered
+    assert "- Persistence_days: 1" in rendered
+    assert "- Velocity: 0.000" in rendered
+    # Items without a title fall back to the link text.
+    assert (
+        "- [https://example.com/x](https://example.com/x) — Outlet A — 2026-02-18"
+        in rendered
+    )
 
 
 def test_rss_reader_reexports_moved_markdown_symbols() -> None:

@@ -9,6 +9,7 @@ Also tracks merge/split events when stories converge or diverge between runs.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import sqlite3
 from dataclasses import dataclass, field
@@ -17,20 +18,28 @@ from typing import Any
 import db
 from utils import slugify
 
+_hybrid_cluster_headlines: Any = None
+_dbscan_cls: Any = None
+_truncated_svd_cls: Any = None
+_tfidf_vectorizer_cls: Any = None
+
 try:
     from clustering import MAX_CLUSTERING_TEXT_CHARS as _MAX_CLUSTERING_TEXT_CHARS
-    from clustering import cluster_headlines as _hybrid_cluster_headlines
+    from clustering import cluster_headlines as _cluster_headlines_impl
 
+    _hybrid_cluster_headlines = _cluster_headlines_impl
     _HAS_SKLEARN = True
 except ImportError:
-    _hybrid_cluster_headlines = None
     _MAX_CLUSTERING_TEXT_CHARS = 600
 
     try:
-        from sklearn.cluster import DBSCAN
-        from sklearn.decomposition import TruncatedSVD
-        from sklearn.feature_extraction.text import TfidfVectorizer
-
+        _dbscan_cls = importlib.import_module("sklearn.cluster").DBSCAN
+        _truncated_svd_cls = importlib.import_module(
+            "sklearn.decomposition"
+        ).TruncatedSVD
+        _tfidf_vectorizer_cls = importlib.import_module(
+            "sklearn.feature_extraction.text"
+        ).TfidfVectorizer
         _HAS_SKLEARN = True
     except ImportError:
         _HAS_SKLEARN = False
@@ -87,9 +96,9 @@ def track_stories(
         # Which stories do these headlines already belong to?
         existing: set[int] = set()
         for hid in hids:
-            sid = db.get_story_for_headline(conn, hid)
-            if sid:
-                existing.add(sid)
+            existing_sid = db.get_story_for_headline(conn, hid)
+            if existing_sid:
+                existing.add(existing_sid)
 
         if not existing:
             # Brand-new story
@@ -195,21 +204,21 @@ def _cluster_headlines(
         ]
         docs.append(text)
 
-    vec = TfidfVectorizer(max_features=2000, stop_words="english")
+    vec = _tfidf_vectorizer_cls(max_features=2000, stop_words="english")
     features = vec.fit_transform(docs)
 
     # Optional SVD for dimensionality reduction
     n_comp = min(100, max(1, features.shape[1] - 1), max(1, features.shape[0] - 1))
     if n_comp > 1:
         try:
-            svd = TruncatedSVD(n_components=n_comp)
+            svd = _truncated_svd_cls(n_components=n_comp)
             reduced_features = svd.fit_transform(features)
         except (RuntimeError, TypeError, ValueError):
             reduced_features = features.toarray()
     else:
         reduced_features = features.toarray()
 
-    scanner = DBSCAN(eps=0.45, min_samples=2, metric="cosine")
+    scanner = _dbscan_cls(eps=0.45, min_samples=2, metric="cosine")
     labels = scanner.fit_predict(reduced_features)
 
     buckets: dict[int, list[Any]] = {}

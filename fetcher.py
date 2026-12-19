@@ -210,7 +210,7 @@ def config_value_errors(config: Mapping[str, Any]) -> list[str]:
                 _range_error(section, key, value, minimum, maximum, "an integer")
             )
 
-    for section, key, minimum, maximum, allow_none in _NUMBER_OPTIONS:
+    for section, key, min_number, max_number, allow_none in _NUMBER_OPTIONS:
         block = sections.get(section)
         if block is None or key not in block:
             continue
@@ -224,9 +224,9 @@ def config_value_errors(config: Mapping[str, Any]) -> list[str]:
             )
         elif not math.isfinite(float(value)):
             errors.append(f"Config '{section}.{key}' must be a finite number")
-        elif value < minimum or (maximum is not None and value > maximum):
+        elif value < min_number or (max_number is not None and value > max_number):
             errors.append(
-                _range_error(section, key, value, minimum, maximum, "a number")
+                _range_error(section, key, value, min_number, max_number, "a number")
             )
 
     for section in _DESTINATION_SECTIONS:

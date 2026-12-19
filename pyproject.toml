@@ -60,6 +60,18 @@ exclude = ["output", "venv", ".venv", "build", "dist"]
 select = ["E", "F", "I", "W"]
 extend-ignore = ["E203", "E501"]
 
+[tool.mypy]
+# Optional dependencies (hdbscan, faiss, rapidfuzz, sentence-transformers)
+# may not be installed in lightweight dev environments.
+ignore_missing_imports = true
+
+[tool.pylint.main]
+py-version = "3.11"
+# Current root-module baseline is 9.49/10. Allow a small stylistic margin
+# while --fail-on keeps error (E) and fatal (F) findings failing.
+fail-under = 9.4
+fail-on = ["E", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

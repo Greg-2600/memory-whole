@@ -32,9 +32,11 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
 
     # Compute the display window: last `window_days` if provided, else full range
     today = dt.datetime.now(dt.timezone.utc).date()
+    start: Any
+    end: Any
     if window_days is None:
         # determine range from clusters
-        all_dates = [c.get("start") for c in clusters if c.get("start")]
+        all_dates: list[Any] = [c.get("start") for c in clusters if c.get("start")]
         all_dates += [c.get("end") for c in clusters if c.get("end")]
         all_dates = [d for d in all_dates if d is not None]
         if not all_dates:
@@ -239,27 +241,27 @@ def write_calendar_html(  # pylint: disable=too-many-nested-blocks
 
         placements = seg_position.get(wk, [])
         max_rows = len(rows)
-        for r in range(max_rows):
+        for row_idx in range(max_rows):
             html_lines.append("<tr>")
-            if r == 0:
+            if row_idx == 0:
                 html_lines.append(
                     f"<td class='week-label' rowspan='{max_rows}'>{html.escape(wk_start.isoformat())}</td>"
                 )
             # for each day column, check if a placement starts here on this row
             for d in range(7):
-                # find placement that starts at this day and row==r
+                # find placement that starts at this day and row==row_idx
                 p = next(
                     (
                         p
                         for p in placements
-                        if p.get("row") == r and p.get("start_col") == d
+                        if p.get("row") == row_idx and p.get("start_col") == d
                     ),
                     None,
                 )
                 if p:
                     span = int(p.get("span", 1))
                     title = p.get("title") or "Story"
-                    fname = p.get("event_fname")
+                    fname = p.get("event_fname") or ""
                     weight = float(p.get("weight", 0.0))
                     hue = int((1.0 - max(0.0, min(1.0, weight))) * 240)
                     bg = f"hsl({hue},85%,45%)"

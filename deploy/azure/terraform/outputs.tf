@@ -22,3 +22,18 @@ output "compose_project_dir" {
   description = "Filesystem path of the Docker Compose project."
   value       = var.compose_project_dir
 }
+
+output "configured_location" {
+  description = "Azure region configured for the shared host VM."
+  value       = var.location
+}
+
+output "app_port" {
+  description = "Container port exposed by memory-whole."
+  value       = var.app_port
+}
+
+output "tags" {
+  description = "Tags configured for the shared host resources."
+  value       = var.tags
+}

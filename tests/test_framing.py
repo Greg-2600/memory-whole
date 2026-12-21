@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 
 import db
+import framing
 from framing import (
     MAX_RETAINED_HEADLINES_PER_SIDE,
     FramingDivergence,
@@ -343,3 +344,83 @@ def test_bounded_headlines_preserve_low_high_extremes_and_ties():
         ("Source", "title-5", 0.25),
         ("Source", "title-2", 0.5),
     ]
+
+
+def test_bounded_headlines_empty():
+    sample = _BoundedHeadlines()
+
+    assert sample.count == 0
+    assert sample.mean == 0.0
+    assert sample.headlines() == []
+
+
+def test_empty_headline_titles_do_not_produce_divergence(conn):
+    """Rows with empty titles are ignored even when both sides have coverage."""
+    sid = _add_story(conn, "Empty Headlines", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "")
+    _add_headline(conn, sid, "FOX News Latest", "")
+
+    assert analyze_framing(conn, min_sources=2, min_divergence=0.0) == []
+
+
+def test_duplicate_headlines_are_counted_independently(conn):
+    sid = _add_story(conn, "Duplicate Headlines", sources=2)
+    duplicate_title = "Wonderful victory brings amazing progress"
+    _add_headline(
+        conn,
+        sid,
+        "CNN Top Stories",
+        duplicate_title,
+        url="https://example.com/duplicate/left-1",
+    )
+    _add_headline(
+        conn,
+        sid,
+        "CNN Top Stories",
+        duplicate_title,
+        url="https://example.com/duplicate/left-2",
+    )
+    _add_headline(
+        conn,
+        sid,
+        "FOX News Latest",
+        "Terrible disaster causes horrible suffering",
+        url="https://example.com/duplicate/right",
+    )
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+
+    assert len(results) == 1
+    assert results[0].left_headline_count == 2
+    assert results[0].right_headline_count == 1
+    assert [title for _, title, _ in results[0].left_headlines] == [
+        duplicate_title,
+        duplicate_title,
+    ]
+
+
+def test_orphaned_headlines_without_story_rows_are_ignored(conn):
+    """Headlines whose story row is missing cannot create a framing result."""
+    _add_headline(conn, 9999, "CNN Top Stories", "Wonderful victory")
+    _add_headline(conn, 9999, "FOX News Latest", "Terrible disaster")
+
+    assert analyze_framing(conn, min_sources=2, min_divergence=0.0) == []
+
+
+def test_divergence_threshold_is_inclusive(conn, monkeypatch):
+    sid = _add_story(conn, "Threshold Story", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "left")
+    _add_headline(conn, sid, "FOX News Latest", "right")
+    scores = {"left": 0.5, "right": -0.25}
+    monkeypatch.setattr(
+        framing._analyzer,
+        "polarity_scores",
+        lambda title: {"compound": scores[title]},
+    )
+
+    at_threshold = analyze_framing(conn, min_sources=2, min_divergence=0.75)
+    above_threshold = analyze_framing(conn, min_sources=2, min_divergence=0.751)
+
+    assert len(at_threshold) == 1
+    assert at_threshold[0].divergence == 0.75
+    assert above_threshold == []

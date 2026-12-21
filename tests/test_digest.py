@@ -439,3 +439,73 @@ class TestSendEmail:
         mock_message.assert_called_once_with()
         mock_smtp.assert_not_called()
         assert "Email send failed" in caplog.text
+
+
+class TestDigestEdgeCases:
+    def test_empty_db_reports_no_significant_activity(self):
+        conn = _setup_db()
+
+        text = _build_digest_text(conn, {})
+
+        assert "Headlines: 0  |  Stories: 0" in text
+        assert "No significant activity to report." in text
+        assert "TOP STORIES" not in text
+        assert "DISAPPEARED" not in text
+        assert "SILENCE GAPS" not in text
+
+    @pytest.mark.parametrize(
+        "source_count,source_label",
+        [(1, "1 source"), (2, "2 sources")],
+    )
+    def test_top_story_truncates_title_and_formats_source_count(
+        self, source_count, source_label
+    ):
+        title = "T" * 81
+        story = {
+            "source_count": source_count,
+            "status": "active",
+            "representative_title": title,
+        }
+        with (
+            patch("digest.db.headline_count", return_value=0),
+            patch("digest.db.story_count", return_value=1),
+            patch("digest.db.get_top_stories", return_value=[story]),
+            patch("digest.db.get_disappeared_stories", return_value=[]),
+        ):
+            text = _build_digest_text(None, {"silence": {"enabled": False}})
+
+        assert f"  1. [ACTIVE] {'T' * 80} ({source_label})" in text
+        assert "T" * 81 not in text
+
+    @patch("digest._send_email", return_value=False)
+    @patch("digest._build_digest_text", return_value="digest text")
+    def test_missing_smtp_fields_use_defaults(self, mock_build, mock_send_email):
+        config = {"digest": {"enabled": True, "smtp_host": "smtp.example.com"}}
+
+        assert run_digest(None, config) is True
+
+        mock_build.assert_called_once_with(None, config)
+        kwargs = mock_send_email.call_args.kwargs
+        assert kwargs["smtp_port"] == 587
+        assert kwargs["smtp_user"] == ""
+        assert kwargs["smtp_pass"] == ""
+        assert kwargs["smtp_from"] == ""
+        assert kwargs["smtp_to"] == ""
+
+    @pytest.mark.parametrize(
+        "text_length,expected_length,truncated",
+        [(3900, 3900, False), (3901, 3912, True)],
+    )
+    @patch("digest.send_ntfy")
+    @patch("digest._build_digest_text")
+    def test_ntfy_body_truncation_boundary(
+        self, mock_build, mock_send_ntfy, text_length, expected_length, truncated
+    ):
+        mock_build.return_value = "x" * text_length
+        config = {"digest": {"enabled": True, "ntfy_topic": "digest-topic"}}
+
+        assert run_digest(None, config) is True
+
+        body = mock_send_ntfy.call_args.args[2]
+        assert len(body) == expected_length
+        assert body.endswith("\n[truncated]") is truncated

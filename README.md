@@ -188,6 +188,7 @@ python rss_reader.py --status
 | `--repair-sources` | Repair historical `"Unknown"` or digest-title headline sources using available Markdown digest files in the output directory |
 | `--dry-run` | With `--repair-sources`, report inspected/matched/updated/skipped counts without modifying the database |
 | `--status` | Print current DB stats and exit |
+| `--export-csv` | Export all stories to a CSV file and exit (default: `<output-dir>/stories.csv`); read-only, no fetch or DB writes |
 
 ### Repairing legacy source attribution
 

@@ -13,6 +13,7 @@ still supported for backward compatibility.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import json
 import math
@@ -145,6 +146,16 @@ def parse_args() -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Preview --repair-sources changes without modifying the database",
+    )
+    parser.add_argument(
+        "--export-csv",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help=(
+            "Export all stories to a CSV file and exit without fetching or "
+            "writing (default path: <output-dir>/stories.csv)"
+        ),
     )
     parser.add_argument(
         "--search",
@@ -556,6 +567,14 @@ def main() -> None:  # pylint: disable=too-many-locals
             if max_items <= 0:
                 max_items = None
 
+        # --export-csv: read-only export of all stories (no fetch, no DB writes)
+        if args.export_csv is not None:
+            export_path = (
+                Path(args.export_csv) if args.export_csv else output_dir / "stories.csv"
+            )
+            _export_stories_csv(db_path, export_path)
+            return
+
         # ------------------------------------------------------------------
         # Legacy code paths (backward compat)
         # ------------------------------------------------------------------
@@ -793,6 +812,51 @@ def main() -> None:  # pylint: disable=too-many-locals
     finally:
         if conn is not None:
             conn.close()
+
+
+_CSV_EXPORT_COLUMNS = [
+    "id",
+    "slug",
+    "representative_title",
+    "status",
+    "first_seen",
+    "last_seen",
+    "peak_date",
+    "peak_source_count",
+    "importance_score",
+    "source_count",
+    "mention_count",
+]
+
+
+def _export_stories_csv(db_path: Path, csv_path: Path) -> int:
+    """Write all stories to a CSV file for spreadsheets and external tools.
+
+    Read-only: never fetches feeds or modifies the database. Exits with code 1
+    when the database file does not exist. Returns the number of stories
+    exported, ordered by importance_score descending.
+    """
+    if not db_path.exists():
+        _fail(
+            f"No database found at {db_path}; run the pipeline first "
+            "(e.g. `python rss_reader.py --dashboard-only`) before --export-csv"
+        )
+
+    conn = db_mod.connect(db_path)
+    try:
+        stories = db_mod.get_all_stories(conn)
+    finally:
+        conn.close()
+
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=_CSV_EXPORT_COLUMNS)
+        writer.writeheader()
+        for story in stories:
+            writer.writerow({col: story[col] for col in _CSV_EXPORT_COLUMNS})
+
+    print(f"Exported {len(stories)} stories to {csv_path}")
+    return len(stories)
 
 
 def _write_json_export(

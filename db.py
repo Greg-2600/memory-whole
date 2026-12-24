@@ -75,6 +75,24 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def connect_readonly(db_path: str | Path) -> sqlite3.Connection:
+    """Open an existing database file in read-only mode.
+
+    Used by the ``--search`` CLI path so lookups are guaranteed not to modify
+    stored data (no writes, no WAL checkpointing). Unlike :func:`connect`, the
+    file must already exist and WAL / foreign-key pragmas are not configured
+    (neither changes how rows are read).
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"database not found: {path}")
+    # as_uri() percent-encodes special characters (#, spaces, …) so the
+    # read-only URI is unambiguous for any output directory.
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     """Create tables and indexes if they don't exist."""
     conn.executescript(SCHEMA)
@@ -545,6 +563,57 @@ def get_story_source_names(conn: sqlite3.Connection, story_id: int) -> list[str]
         (story_id, ARTIFACT_SOURCE_PREFIX),
     ).fetchall()
     return [r["source"] for r in rows]
+
+
+def _escape_like(query: str) -> str:
+    """Wrap *query* as a ``%…%`` LIKE pattern, escaping wildcards literally.
+
+    Backslash is used as the LIKE escape character (paired with
+    ``ESCAPE '\\'`` in the queries), so it must be escaped first.
+    """
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def search_stories(
+    conn: sqlite3.Connection, query: str, limit: int = 20
+) -> list[sqlite3.Row]:
+    """Return stories whose representative title contains *query*.
+
+    Matching is case-insensitive (SQLite ``LIKE``) and ``%``/``_`` inside
+    *query* are treated literally. Source counts exclude legacy digest
+    pseudo-sources, consistent with the other story queries.
+    """
+    return conn.execute(
+        f"""{_STORY_SELECT}
+            WHERE s.representative_title LIKE ? ESCAPE '\\'
+            ORDER BY s.last_seen DESC, s.importance_score DESC
+            LIMIT ?""",
+        (ARTIFACT_SOURCE_PREFIX, ARTIFACT_SOURCE_PREFIX, _escape_like(query), limit),
+    ).fetchall()
+
+
+def search_headlines(
+    conn: sqlite3.Connection, query: str, limit: int = 20
+) -> list[sqlite3.Row]:
+    """Return headlines whose title or summary contains *query*.
+
+    Matching is case-insensitive (SQLite ``LIKE``) and ``%``/``_`` inside
+    *query* are treated literally. Legacy digest pseudo-sources are excluded,
+    consistent with the rest of the code. Each row carries a ``day`` column
+    (``published_at``, falling back to ``first_seen``) for display.
+    """
+    pattern = _escape_like(query)
+    return conn.execute(
+        """SELECT id, url, title, source, published_at, first_seen, last_seen,
+                  COALESCE(published_at, first_seen) AS day
+           FROM headlines
+           WHERE source NOT LIKE ? || '%'
+             AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')
+           ORDER BY day DESC, source
+           LIMIT ?""",
+        (ARTIFACT_SOURCE_PREFIX, pattern, pattern, limit),
+    ).fetchall()
 
 
 # ------------------------------------------------------------------

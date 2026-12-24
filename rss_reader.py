@@ -79,6 +79,17 @@ DBSCAN = _dbscan_cls
 # pylint: enable=invalid-name
 
 
+def _positive_int(value: str) -> int:
+    """Argparse type helper: require a positive integer (e.g. ``--limit``)."""
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer value: {value!r}") from None
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive integer")
+    return parsed
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -134,6 +145,22 @@ def parse_args() -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Preview --repair-sources changes without modifying the database",
+    )
+    parser.add_argument(
+        "--search",
+        default=None,
+        metavar="QUERY",
+        help=(
+            "Search stored stories and headlines in the database "
+            "(read-only; no fetch, no tracking) and exit"
+        ),
+    )
+    parser.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=20,
+        metavar="N",
+        help="Maximum results per section for --search (default: 20)",
     )
 
     # --- Legacy flags (still work, print deprecation notice) ---
@@ -466,6 +493,40 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
+def _run_search(db_path: Path, query: str, limit: int) -> None:
+    """Print stories and headlines matching *query* from the stored database.
+
+    Read-only: the database file must already exist and is never created,
+    migrated, or modified by this lookup.
+    """
+    if not db_path.is_file():
+        _fail(f"database not found: {db_path} (run the pipeline first)")
+
+    conn = db_mod.connect_readonly(db_path)
+    try:
+        stories = db_mod.search_stories(conn, query, limit)
+        headlines = db_mod.search_headlines(conn, query, limit)
+    finally:
+        conn.close()
+
+    if not stories and not headlines:
+        print(f"No matches for: {query}")
+        return
+
+    if stories:
+        print("\nStories:")
+        for s in stories:
+            print(
+                f"  [{s['status'].upper():6s}] {s['representative_title']}  "
+                f"({s['source_count']} sources, {s['first_seen']} .. "
+                f"{s['last_seen']}, {s['slug']})"
+            )
+    if headlines:
+        print("\nHeadlines:")
+        for h in headlines:
+            print(f"  {h['day']}  {h['source']}  {h['title']}")
+
+
 def main() -> None:  # pylint: disable=too-many-locals
     """Entry point: parse args, load config, run pipeline."""
     args = parse_args()
@@ -476,6 +537,13 @@ def main() -> None:  # pylint: disable=too-many-locals
 
         settings = config["settings"]
         output_dir = Path(args.output_dir or settings["output_dir"])
+        db_path = output_dir / "memory_whole.db"
+
+        # --search: read-only lookup in stored data; never fetches or writes
+        if getattr(args, "search", None) is not None:
+            _run_search(db_path, str(args.search), int(getattr(args, "limit", 20)))
+            return
+
         output_dir.mkdir(parents=True, exist_ok=True)
         raw_max_items = (
             args.max_items
@@ -487,8 +555,6 @@ def main() -> None:  # pylint: disable=too-many-locals
             max_items = int(raw_max_items)
             if max_items <= 0:
                 max_items = None
-
-        db_path = output_dir / "memory_whole.db"
 
         # ------------------------------------------------------------------
         # Legacy code paths (backward compat)

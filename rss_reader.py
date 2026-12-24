@@ -158,6 +158,15 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--story",
+        default=None,
+        metavar="ID_OR_SLUG",
+        help=(
+            "Print one stored story and its headlines "
+            "(read-only; no fetch, no tracking) and exit"
+        ),
+    )
+    parser.add_argument(
         "--search",
         default=None,
         metavar="QUERY",
@@ -504,6 +513,50 @@ def _fail(message: str) -> NoReturn:
     raise SystemExit(1)
 
 
+def _run_story(db_path: Path, identifier: str) -> None:
+    """Print a stored story and its headlines without modifying the database."""
+    if not db_path.is_file():
+        _fail(f"database not found: {db_path} (run the pipeline first)")
+
+    conn = db_mod.connect_readonly(db_path)
+    try:
+        if identifier.isdecimal():
+            story = conn.execute(
+                "SELECT * FROM stories WHERE id = ?", (int(identifier),)
+            ).fetchone()
+        else:
+            story = conn.execute(
+                "SELECT * FROM stories WHERE slug = ?", (identifier,)
+            ).fetchone()
+        if story is None:
+            _fail(f"no story found for: {identifier}")
+
+        sources = db_mod.get_story_source_names(conn, story["id"])
+        headlines = list(db_mod.iter_story_headlines(conn, story["id"]))
+    finally:
+        conn.close()
+
+    print(f"Title: {story['representative_title']}")
+    print(f"Slug: {story['slug']}")
+    print(f"ID: {story['id']}")
+    print(f"Status: {story['status']}")
+    print(f"First seen: {story['first_seen']}")
+    print(f"Last seen: {story['last_seen']}")
+    print(f"Peak date: {story['peak_date'] or '—'}")
+    print(f"Peak source count: {story['peak_source_count']}")
+    print(f"Importance score: {float(story['importance_score']):.2f}")
+    print(f"Source count: {len(sources)}")
+    print(f"Sources: {', '.join(sources) if sources else '(none)'}")
+    print("\nHeadlines:")
+    for headline in headlines:
+        published = headline["published_at"] or headline["first_seen"]
+        day = str(published)[:10]
+        line = f"{day}  {headline['source']}  {headline['title']}"
+        if is_safe_http_url(headline["url"]):
+            line += f"  {headline['url']}"
+        print(line)
+
+
 def _run_search(db_path: Path, query: str, limit: int) -> None:
     """Print stories and headlines matching *query* from the stored database.
 
@@ -549,6 +602,11 @@ def main() -> None:  # pylint: disable=too-many-locals
         settings = config["settings"]
         output_dir = Path(args.output_dir or settings["output_dir"])
         db_path = output_dir / "memory_whole.db"
+
+        # --story: read-only lookup in stored data; never fetches or writes
+        if getattr(args, "story", None) is not None:
+            _run_story(db_path, str(args.story))
+            return
 
         # --search: read-only lookup in stored data; never fetches or writes
         if getattr(args, "search", None) is not None:

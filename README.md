@@ -191,6 +191,7 @@ python rss_reader.py --status
 | `--search` | Search stored stories and headlines in the database (read-only; no fetch, no tracking) and exit |
 | `--limit` | Maximum results per section for `--search` (default: 20; must be a positive integer) |
 | `--export-csv` | Export all stories to a CSV file and exit (default: `<output-dir>/stories.csv`); read-only, no fetch or DB writes |
+| `--story` | Print one stored story and its headlines by numeric ID or slug (read-only; no fetch, no tracking) |
 
 ### Repairing legacy source attribution
 

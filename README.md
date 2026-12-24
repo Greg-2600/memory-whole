@@ -188,6 +188,8 @@ python rss_reader.py --status
 | `--repair-sources` | Repair historical `"Unknown"` or digest-title headline sources using available Markdown digest files in the output directory |
 | `--dry-run` | With `--repair-sources`, report inspected/matched/updated/skipped counts without modifying the database |
 | `--status` | Print current DB stats and exit |
+| `--search` | Search stored stories and headlines in the database (read-only; no fetch, no tracking) and exit |
+| `--limit` | Maximum results per section for `--search` (default: 20; must be a positive integer) |
 
 ### Repairing legacy source attribution
 

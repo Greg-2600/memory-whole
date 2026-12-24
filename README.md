@@ -190,6 +190,7 @@ python rss_reader.py --status
 | `--status` | Print current DB stats and exit |
 | `--search` | Search stored stories and headlines in the database (read-only; no fetch, no tracking) and exit |
 | `--limit` | Maximum results per section for `--search` (default: 20; must be a positive integer) |
+| `--story` | Print one stored story and its headlines by numeric ID or slug (read-only; no fetch, no tracking) |
 
 ### Repairing legacy source attribution
 

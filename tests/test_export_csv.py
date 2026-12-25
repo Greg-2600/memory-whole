@@ -2,7 +2,9 @@
 
 Covers the CSV header and column order, row values from a seeded temporary
 database, the default and custom output paths, an empty database (header only),
-and the missing-database error path. All tests are offline: no feed fetches,
+and the missing-database error path. Also covers edge cases: titles containing
+commas, quotes, and newlines, unicode titles, NULL values in optional columns,
+and stories without headlines. All tests are offline: no feed fetches,
 no SMTP/webhook calls, and the database is never written by the export.
 """
 
@@ -130,6 +132,35 @@ def _seed_db(db_path):
         conn.commit()
     finally:
         conn.close()
+
+
+def _seed_story_rows(db_path, rows):
+    """Create a temporary database and insert raw story rows.
+
+    Each row is a mapping of column name to value; columns that exist in the
+    schema but are omitted (or set to None) stay NULL.
+    """
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = db.connect(db_path)
+    try:
+        db.init_db(conn)
+        for row in rows:
+            columns = list(row)
+            placeholders = ", ".join("?" for _ in columns)
+            conn.execute(
+                f"INSERT INTO stories ({', '.join(columns)}) "
+                f"VALUES ({placeholders})",
+                [row[column] for column in columns],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _read_export_rows(root):
+    """Read the default export CSV and return its rows."""
+    with (root / "output" / "stories.csv").open(encoding="utf-8", newline="") as file:
+        return list(csv.DictReader(file))
 
 
 def _run_cli(root, monkeypatch, *extra_args):
@@ -282,3 +313,142 @@ def test_export_does_not_modify_database(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert (stories, headlines) == (2, 4)
+
+
+def test_titles_with_commas_quotes_and_newlines_roundtrip(tmp_path, monkeypatch):
+    """Titles with commas, quotes, newlines, and empty strings round-trip."""
+    titles = {
+        "comma-story": "Crash, Burn, and Rebuild",
+        "quote-story": 'He said "we are done"',
+        "newline-story": "Line one\nLine two",
+        "crlf-story": "Line one\r\nLine two",
+        "empty-story": "",
+    }
+    rows = [
+        {
+            "slug": slug,
+            "representative_title": title,
+            "first_seen": "2026-01-01",
+            "last_seen": "2026-01-02",
+            "importance_score": 60 - 10 * index,
+        }
+        for index, (slug, title) in enumerate(titles.items())
+    ]
+    _seed_story_rows(tmp_path / "output" / "memory_whole.db", rows)
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-csv")
+
+    csv_path = tmp_path / "output" / "stories.csv"
+    assert f"Exported {len(titles)} stories to {csv_path}" in out
+
+    exported = {
+        row["slug"]: row["representative_title"] for row in _read_export_rows(tmp_path)
+    }
+    assert exported == titles
+
+    # QUOTE_MINIMAL quoting and doubled quotes are visible in the raw file.
+    with csv_path.open(encoding="utf-8", newline="") as file:
+        raw = file.read()
+    assert '"Crash, Burn, and Rebuild"' in raw
+    assert '"He said ""we are done"""' in raw
+    assert '"Line one\nLine two"' in raw
+
+
+def test_unicode_titles_survive_roundtrip(tmp_path, monkeypatch):
+    """Emoji, CJK, and accented titles round-trip as valid UTF-8."""
+    titles = {
+        "emoji-story": "📰 Breaking: 🚀 launch — ça va très bien",
+        "cjk-story": "日本語のタイトル：政治と経済",
+        "accents-story": "Über Élève naïve façade",
+    }
+    rows = [
+        {
+            "slug": slug,
+            "representative_title": title,
+            "first_seen": "2026-01-01",
+            "last_seen": "2026-01-02",
+            "importance_score": 30 - 10 * index,
+        }
+        for index, (slug, title) in enumerate(titles.items())
+    ]
+    _seed_story_rows(tmp_path / "output" / "memory_whole.db", rows)
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-csv")
+
+    csv_path = tmp_path / "output" / "stories.csv"
+    assert f"Exported {len(titles)} stories to {csv_path}" in out
+
+    exported = {
+        row["slug"]: row["representative_title"] for row in _read_export_rows(tmp_path)
+    }
+    assert exported == titles
+
+    # The file is plain UTF-8 and keeps the unicode characters unescaped.
+    with csv_path.open(encoding="utf-8", newline="") as file:
+        raw = file.read()
+    assert "📰" in raw
+    assert "日本語のタイトル：政治と経済" in raw
+    csv_path.read_bytes().decode("utf-8")
+
+
+def test_null_optional_columns_export_as_empty(tmp_path, monkeypatch):
+    """NULLs in optional columns export as empty cells; counts stay 0."""
+    _seed_story_rows(
+        tmp_path / "output" / "memory_whole.db",
+        [
+            {
+                "slug": "null-fields-story",
+                "representative_title": "Sparse Story",
+                "first_seen": "2026-02-01",
+                "last_seen": "2026-02-02",
+                "peak_date": None,
+                "peak_source_count": None,
+                "status": None,
+                "importance_score": None,
+            }
+        ],
+    )
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-csv")
+
+    csv_path = tmp_path / "output" / "stories.csv"
+    assert f"Exported 1 stories to {csv_path}" in out
+    rows = _read_export_rows(tmp_path)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["slug"] == "null-fields-story"
+    assert row["peak_date"] == ""
+    assert row["peak_source_count"] == ""
+    assert row["status"] == ""
+    assert row["importance_score"] == ""
+    # COUNT aggregates never return NULL: a story without headlines is 0.
+    assert row["source_count"] == "0"
+    assert row["mention_count"] == "0"
+
+
+def test_story_without_headlines_exported_with_zero_counts(tmp_path, monkeypatch):
+    """A story with no headline rows still exports with zero counts."""
+    _seed_story_rows(
+        tmp_path / "output" / "memory_whole.db",
+        [
+            {
+                "slug": "orphan-story",
+                "representative_title": "Orphan Story",
+                "first_seen": "2026-03-01",
+                "last_seen": "2026-03-01",
+            }
+        ],
+    )
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-csv")
+
+    assert "Exported 1 stories to" in out
+    rows = _read_export_rows(tmp_path)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["representative_title"] == "Orphan Story"
+    # Schema defaults apply where the INSERT omits the column.
+    assert row["status"] == "active"
+    assert row["peak_source_count"] == "0"
+    assert row["peak_date"] == ""
+    assert row["importance_score"] == "0.0"
+    assert row["source_count"] == "0"
+    assert row["mention_count"] == "0"

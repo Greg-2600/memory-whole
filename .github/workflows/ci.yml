@@ -49,3 +49,82 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests/ -v
+
+  lint:
+    name: Lint (mypy, pylint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install lint tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install mypy==2.5.0 pylint==4.2.0
+
+      - name: Type check (mypy)
+        run: python -m mypy ./*.py
+
+      - name: Lint (pylint)
+        run: python -m pylint ./*.py
+
+      - name: Validate JSON files (json.tool)
+        run: |
+          mapfile -t json_files < <(git ls-files '*.json')
+          for file in "${json_files[@]}"; do
+            python -m json.tool "$file" > /dev/null
+          done
+
+  yaml-workflow-lint:
+    name: YAML and workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install yamllint
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install yamllint==1.38.0
+
+      - name: Install actionlint 1.7.12
+        run: |
+          version=1.7.12
+          checksum=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          curl -fsSL -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz"
+          echo "${checksum}  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          chmod +x /tmp/actionlint
+          /tmp/actionlint -version
+
+      - name: Lint YAML (yamllint)
+        run: |
+          mapfile -t yaml_files < <(git ls-files '*.yml' '*.yaml')
+          python -m yamllint -s "${yaml_files[@]}"
+
+      - name: Validate workflows (actionlint)
+        run: /tmp/actionlint .github/workflows/*.yml

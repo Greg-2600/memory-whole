@@ -1,0 +1,15 @@
+---
+extends: default
+
+rules:
+  # Workflows and config files omit the optional document start marker.
+  document-start: disable
+  # Allow long lines in feed configs and inline HTML templates.
+  line-length:
+    max: 120
+  # GitHub Actions uses `on:` as a key, not a boolean.
+  truthy:
+    check-keys: false
+  # Existing inline comments use a single space before `#`.
+  comments:
+    min-spaces-from-content: 1

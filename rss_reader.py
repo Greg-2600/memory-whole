@@ -44,7 +44,7 @@ from legacy_ui import (  # noqa: F401
 )
 
 # Backward-compatible re-exports of the extracted Markdown digest helpers.
-from markdown_io import (  # noqa: F401
+from markdown_io import (  # noqa: F401  # pylint: disable=unused-import
     _compact_markdown_entry,
     _iter_markdown_file_entries,
     _parse_markdown_section,
@@ -473,14 +473,13 @@ def detect_important_clusters(
 
         items = []
         for i in idxs:
+            item_date = meta[i].get("date")
             items.append(
                 {
                     "title": meta[i].get("title"),
                     "link": meta[i].get("link"),
                     "feed": meta[i].get("feed"),
-                    "date": (
-                        meta[i].get("date").isoformat() if meta[i].get("date") else None
-                    ),
+                    "date": item_date.isoformat() if item_date else None,
                 }
             )
 
@@ -771,7 +770,7 @@ def main() -> None:  # pylint: disable=too-many-locals
             return
 
         # Default: fetch → track → dashboard → alerts → digest
-        feed_health = []
+        feed_health: list[fetcher.FeedHealth] = []
         if not getattr(args, "fetch_only", False):
             # Validate feeds before fetching
             validation = fetcher.validate_feeds(config)
@@ -780,14 +779,16 @@ def main() -> None:  # pylint: disable=too-many-locals
             if errors:
                 print(f"Feed validation: {len(errors)} error(s)")
                 for v in errors:
-                    for e in v.errors:
-                        print(f"  ERROR  {v.name}: {e}")
+                    for err in v.errors:
+                        print(f"  ERROR  {v.name}: {err}")
             if warnings:
                 for v in warnings:
                     for w in v.warnings:
                         print(f"  WARN   {v.name}: {w}")
             if errors:
-                details = "; ".join(f"{v.name}: {e}" for v in errors for e in v.errors)
+                details = "; ".join(
+                    f"{v.name}: {err}" for v in errors for err in v.errors
+                )
                 _fail(
                     f"feed validation failed with {len(errors)} error(s) "
                     f"({details}); aborting"

@@ -112,7 +112,15 @@ def item_datetime(entry: dict[str, Any]) -> dt.datetime | None:
         ts = entry.get(key)
         if ts:
             try:
-                return dt.datetime(*ts[:6], tzinfo=dt.timezone.utc)
+                return dt.datetime(
+                    ts[0],
+                    ts[1],
+                    ts[2],
+                    ts[3],
+                    ts[4],
+                    ts[5],
+                    tzinfo=dt.timezone.utc,
+                )
             except (TypeError, ValueError):
                 continue
     return None

@@ -33,10 +33,14 @@ from utils import first_non_empty, item_datetime, strip_html
 
 logger = logging.getLogger(__name__)
 
+rapidfuzz_fuzz: Any
+rapidfuzz_utils: Any
 try:
-    from rapidfuzz import fuzz as rapidfuzz_fuzz
-    from rapidfuzz import utils as rapidfuzz_utils
+    from rapidfuzz import fuzz as _rapidfuzz_fuzz
+    from rapidfuzz import utils as _rapidfuzz_utils
 
+    rapidfuzz_fuzz = _rapidfuzz_fuzz
+    rapidfuzz_utils = _rapidfuzz_utils
     _HAS_RAPIDFUZZ = True
 except ImportError:  # pragma: no cover - optional dependency
     rapidfuzz_fuzz = None
@@ -484,7 +488,7 @@ def _nearest_neighbor_pairs(
     k = min(max(2, neighbor_k + 1), len(vectors))
     matrix = np.asarray(vectors, dtype=np.float32)
 
-    if _HAS_FAISS and matrix.ndim == 2 and matrix.shape[1] > 0:
+    if _HAS_FAISS and faiss is not None and matrix.ndim == 2 and matrix.shape[1] > 0:
         contiguous = np.ascontiguousarray(matrix)
         index = faiss.IndexFlatIP(contiguous.shape[1])
         index.add(contiguous)

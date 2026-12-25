@@ -19,9 +19,11 @@ import db
 from utils import slugify
 
 _hybrid_cluster_headlines: Any = None
-_dbscan_cls: Any = None
-_truncated_svd_cls: Any = None
-_tfidf_vectorizer_cls: Any = None
+# These stay None when clustering imports successfully. Tests inject them to
+# exercise the scikit-learn fallback path offline.
+DBSCAN: Any = None
+TruncatedSVD: Any = None
+TfidfVectorizer: Any = None
 
 try:
     from clustering import MAX_CLUSTERING_TEXT_CHARS as _MAX_CLUSTERING_TEXT_CHARS
@@ -33,11 +35,9 @@ except ImportError:
     _MAX_CLUSTERING_TEXT_CHARS = 600
 
     try:
-        _dbscan_cls = importlib.import_module("sklearn.cluster").DBSCAN
-        _truncated_svd_cls = importlib.import_module(
-            "sklearn.decomposition"
-        ).TruncatedSVD
-        _tfidf_vectorizer_cls = importlib.import_module(
+        DBSCAN = importlib.import_module("sklearn.cluster").DBSCAN
+        TruncatedSVD = importlib.import_module("sklearn.decomposition").TruncatedSVD
+        TfidfVectorizer = importlib.import_module(
             "sklearn.feature_extraction.text"
         ).TfidfVectorizer
         _HAS_SKLEARN = True
@@ -204,21 +204,21 @@ def _cluster_headlines(
         ]
         docs.append(text)
 
-    vec = _tfidf_vectorizer_cls(max_features=2000, stop_words="english")
+    vec = TfidfVectorizer(max_features=2000, stop_words="english")
     features = vec.fit_transform(docs)
 
     # Optional SVD for dimensionality reduction
     n_comp = min(100, max(1, features.shape[1] - 1), max(1, features.shape[0] - 1))
     if n_comp > 1:
         try:
-            svd = _truncated_svd_cls(n_components=n_comp)
+            svd = TruncatedSVD(n_components=n_comp)
             reduced_features = svd.fit_transform(features)
         except (RuntimeError, TypeError, ValueError):
             reduced_features = features.toarray()
     else:
         reduced_features = features.toarray()
 
-    scanner = _dbscan_cls(eps=0.45, min_samples=2, metric="cosine")
+    scanner = DBSCAN(eps=0.45, min_samples=2, metric="cosine")
     labels = scanner.fit_predict(reduced_features)
 
     buckets: dict[int, list[Any]] = {}

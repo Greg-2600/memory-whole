@@ -688,6 +688,72 @@ class TestClusteringEdgeCases(unittest.TestCase):
 
                 self.assertEqual(groups, expected)
 
+    def test_identical_titles_from_multiple_outlets_cluster_together(self) -> None:
+        outlets = ["Left Wire", "Center Wire", "Right Wire"]
+        entries = [
+            {
+                "title": "Storm hits coast",
+                "summary": f"Coverage from {outlet}.",
+                "_feed_name": outlet,
+            }
+            for outlet in outlets
+        ]
+        vectors = np.eye(3, dtype=np.float32)
+
+        with (
+            mock.patch.object(
+                clustering, "_vectorize_texts", return_value=(vectors, "tfidf")
+            ),
+            mock.patch.object(clustering, "_nearest_neighbor_pairs", return_value=[]),
+        ):
+            groups = clustering.cluster_entries(
+                entries, settings=clustering.ClusterSettings(use_embeddings=False)
+            )
+
+        # Exact-title duplicates stay together regardless of outlet, purely via
+        # normalized-title bucketing.
+        self.assertEqual(groups, [[0, 1, 2]])
+
+    def test_normalize_title_folds_case_punctuation_and_prefixes(self) -> None:
+        cases = [
+            ("Storm Hits Coast", "storm hits coast"),
+            ("STORM HITS COAST!", "storm hits coast"),
+            ("Breaking: Storm hits coast", "storm hits coast"),
+            ("UPDATE -- storm hits coast", "storm hits coast"),
+            ("Storm -- hits, coast?!", "storm hits coast"),
+            ("  Storm\thits\ncoast  ", "storm hits coast"),
+            ("<b>Storm</b> hits coast", "storm hits coast"),
+            ("   ", ""),
+        ]
+
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(clustering._normalize_title(raw), expected)
+
+    def test_case_and_punctuation_variants_cluster_together(self) -> None:
+        entries = [
+            {"title": "STORM HITS COAST!", "summary": "", "_feed_name": "A"},
+            {"title": "storm -- hits coast?", "summary": "", "_feed_name": "B"},
+            {
+                "title": "Update: Storm Hits Coast",
+                "summary": "",
+                "_feed_name": "C",
+            },
+        ]
+        vectors = np.eye(3, dtype=np.float32)
+
+        with (
+            mock.patch.object(
+                clustering, "_vectorize_texts", return_value=(vectors, "tfidf")
+            ),
+            mock.patch.object(clustering, "_nearest_neighbor_pairs", return_value=[]),
+        ):
+            groups = clustering.cluster_entries(entries)
+
+        # All three titles normalize to the same bucket despite differing case,
+        # punctuation, and leading wire prefixes.
+        self.assertEqual(groups, [[0, 1, 2]])
+
 
 if __name__ == "__main__":
     unittest.main()

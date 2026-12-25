@@ -424,3 +424,157 @@ def test_divergence_threshold_is_inclusive(conn, monkeypatch):
     assert len(at_threshold) == 1
     assert at_threshold[0].divergence == 0.75
     assert above_threshold == []
+
+
+# ------------------------------------------------------------------
+# Edge cases: empty/whitespace text, unknown leans, ties, punctuation
+# ------------------------------------------------------------------
+
+
+def test_whitespace_only_titles_are_counted_as_neutral_headlines(conn, monkeypatch):
+    """Whitespace-only titles pass the empty-title guard and score as neutral."""
+    sid = _add_story(conn, "Whitespace Titles", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "left text")
+    _add_headline(
+        conn,
+        sid,
+        "CNN Top Stories",
+        "   ",
+        url="https://example.com/whitespace/left-2",
+    )
+    _add_headline(conn, sid, "FOX News Latest", "right text")
+    scores = {"left text": 0.6, "   ": 0.0, "right text": -0.6}
+    monkeypatch.setattr(
+        framing._analyzer,
+        "polarity_scores",
+        lambda title: {"compound": scores[title]},
+    )
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    # The whitespace headline is counted and dilutes the left average toward 0.
+    assert d.left_headline_count == 2
+    assert d.right_headline_count == 1
+    assert d.left_sentiment == 0.3
+    assert d.right_sentiment == -0.6
+    assert d.divergence == 0.9
+
+
+def test_empty_titles_skipped_while_whitespace_titles_counted(conn):
+    """Empty titles are dropped; a whitespace-only title still counts for a side."""
+    sid = _add_story(conn, "Empty vs Whitespace", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "")
+    _add_headline(conn, sid, "FOX News Latest", "   ")
+
+    # The left side holds only an empty title (dropped), so no comparison
+    # is possible even at a zero divergence threshold.
+    assert analyze_framing(conn, min_sources=2, min_divergence=0.0) == []
+
+
+def test_unknown_lean_sources_are_treated_as_center_not_sides(conn):
+    """Sources without a lean mapping count as center, never left or right."""
+    sid = _add_story(conn, "Unknown Lean", sources=4)
+    _add_headline(conn, sid, "CNN Top Stories", "Wonderful victory celebrates progress")
+    _add_headline(conn, sid, "FOX News Latest", "Terrible disaster causes suffering")
+    _add_headline(
+        conn,
+        sid,
+        "Mystery Gazette",
+        "Amazing joy and happiness everywhere",
+        url="https://example.com/unknown-lean/gazette",
+    )
+    _add_headline(
+        conn,
+        sid,
+        "",
+        "Amazing joy and happiness everywhere",
+        url="https://example.com/unknown-lean/empty-source",
+    )
+
+    results = analyze_framing(conn, min_sources=4, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == 1
+    assert d.right_headline_count == 1
+    sample_sources = [src for src, _, _ in d.left_headlines + d.right_headlines]
+    assert "Mystery Gazette" not in sample_sources
+    assert "" not in sample_sources
+    # Both unknown-lean headlines are pooled into the center bucket.
+    assert d.center_sentiment > 0.5
+
+
+def test_story_with_only_unknown_lean_sources_has_no_divergence(conn):
+    """Without left and right coverage, unknown-lean sources cannot diverge."""
+    sid = _add_story(conn, "All Unknown", sources=3)
+    _add_headline(conn, sid, "Mystery Gazette", "Wonderful victory")
+    _add_headline(conn, sid, "Puzzle Journal", "Terrible disaster")
+    _add_headline(
+        conn,
+        sid,
+        "",
+        "Amazing progress",
+        url="https://example.com/unknown-only/empty-source",
+    )
+
+    assert analyze_framing(conn, min_sources=3, min_divergence=0.0) == []
+
+
+def test_tied_counts_and_identical_sentiment_give_zero_divergence(conn, monkeypatch):
+    """Equal side counts and identical sentiment yield zero divergence."""
+    sid = _add_story(conn, "Tied Story", sources=4)
+    _add_headline(conn, sid, "CNN Top Stories", "left one")
+    _add_headline(conn, sid, "MSNBC Top Stories", "left two")
+    _add_headline(conn, sid, "FOX News Latest", "right one")
+    _add_headline(conn, sid, "Breitbart", "right two")
+    scores = {
+        "left one": 0.2,
+        "left two": 0.2,
+        "right one": 0.2,
+        "right two": 0.2,
+    }
+    monkeypatch.setattr(
+        framing._analyzer,
+        "polarity_scores",
+        lambda title: {"compound": scores[title]},
+    )
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == d.right_headline_count == 2
+    assert d.left_sentiment == d.right_sentiment == 0.2
+    assert d.divergence == 0.0
+    # Zero divergence passes the 0.0 threshold but not any positive one.
+    assert analyze_framing(conn, min_sources=2, min_divergence=0.001) == []
+
+
+def test_punctuation_wrapped_keywords_still_drive_sentiment(conn):
+    """Sentiment words wrapped in punctuation are still scored by VADER."""
+    sid = _add_story(conn, "Punctuation Framing", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "!!!Amazing!!!")
+    _add_headline(conn, sid, "FOX News Latest", "Terrible disaster causes suffering")
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    # Exclamation marks amplify the positive keyword (compound ≈ 0.72).
+    assert d.left_sentiment > 0.7
+    assert d.right_sentiment < -0.5
+    assert d.left_sentiment > d.right_sentiment
+    assert d.divergence > 1.0
+
+
+def test_punctuation_only_titles_score_neutral_but_are_counted(conn):
+    """A title made only of punctuation scores exactly neutral."""
+    sid = _add_story(conn, "Punctuation Only", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "!!! ??? ...")
+    _add_headline(conn, sid, "FOX News Latest", "Wonderful victory celebrates progress")
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == 1
+    assert d.left_sentiment == 0.0
+    assert d.right_sentiment > 0.5
+    assert d.divergence > 0.5

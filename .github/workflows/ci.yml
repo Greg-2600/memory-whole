@@ -77,10 +77,10 @@ jobs:
           python -m pip install mypy==2.5.0 pylint==4.2.0
 
       - name: Type check (mypy)
-        run: python -m mypy *.py
+        run: python -m mypy ./*.py
 
       - name: Lint (pylint)
-        run: python -m pylint *.py
+        run: python -m pylint ./*.py
 
       - name: Validate JSON files (json.tool)
         run: |

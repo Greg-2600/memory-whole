@@ -656,9 +656,11 @@ class TestClusteringEdgeCases(unittest.TestCase):
             semantic_lexical_threshold=30.0,
             lexical_threshold=92.0,
         )
+        # A semantic match also needs lexical similarity >= semantic_lexical_threshold
+        # (30.0), so hold lexical at that boundary while varying the semantic score.
         cases = [
-            (0.8, 0.0, [[0, 1]]),
-            (float(np.nextafter(0.8, -np.inf)), 0.0, [[0], [1]]),
+            (0.8, 30.0, [[0, 1]]),
+            (float(np.nextafter(0.8, -np.inf)), 30.0, [[0], [1]]),
             (0.0, 92.0, [[0, 1]]),
             (0.0, float(np.nextafter(92.0, -np.inf)), [[0], [1]]),
         ]

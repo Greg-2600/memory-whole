@@ -602,5 +602,92 @@ assert "torch" not in sys.modules
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class TestClusteringEdgeCases(unittest.TestCase):
+    """Cover empty, singleton, duplicate-title, and threshold edge cases."""
+
+    def test_empty_inputs_return_no_clusters_without_vectorizing(self) -> None:
+        with mock.patch.object(clustering, "_vectorize_texts") as vectorize:
+            self.assertEqual(clustering.cluster_entries([]), [])
+            self.assertEqual(clustering.cluster_headlines([]), [])
+
+        vectorize.assert_not_called()
+
+    def test_single_entry_is_returned_as_a_singleton(self) -> None:
+        entries = [
+            {
+                "title": "A single headline",
+                "summary": "",
+                "_feed_name": "A",
+            }
+        ]
+
+        self.assertEqual(
+            clustering.cluster_entries(
+                entries, settings=clustering.ClusterSettings(use_embeddings=False)
+            ),
+            [[0]],
+        )
+
+    def test_normalized_duplicate_titles_cluster_without_neighbor_pairs(self) -> None:
+        entries = [
+            {"title": "Breaking: Storm hits coast", "summary": ""},
+            {"title": "Storm hits coast", "summary": ""},
+        ]
+        vectors = np.eye(2, dtype=np.float32)
+
+        with (
+            mock.patch.object(
+                clustering, "_vectorize_texts", return_value=(vectors, "tfidf")
+            ),
+            mock.patch.object(clustering, "_nearest_neighbor_pairs", return_value=[]),
+        ):
+            groups = clustering.cluster_entries(entries)
+
+        self.assertEqual(groups, [[0, 1]])
+
+    def test_semantic_and_lexical_thresholds_are_inclusive(self) -> None:
+        entries = [
+            {"title": "First unrelated headline", "summary": ""},
+            {"title": "Second unrelated headline", "summary": ""},
+        ]
+        vectors = np.eye(2, dtype=np.float32)
+        settings = clustering.ClusterSettings(
+            semantic_threshold_embeddings=0.8,
+            semantic_lexical_threshold=30.0,
+            lexical_threshold=92.0,
+        )
+        # A semantic match also needs lexical similarity >= semantic_lexical_threshold
+        # (30.0), so hold lexical at that boundary while varying the semantic score.
+        cases = [
+            (0.8, 30.0, [[0, 1]]),
+            (float(np.nextafter(0.8, -np.inf)), 30.0, [[0], [1]]),
+            (0.0, 92.0, [[0, 1]]),
+            (0.0, float(np.nextafter(92.0, -np.inf)), [[0], [1]]),
+        ]
+
+        for semantic_score, lexical_score, expected in cases:
+            with self.subTest(
+                semantic_score=semantic_score, lexical_score=lexical_score
+            ):
+                with (
+                    mock.patch.object(
+                        clustering,
+                        "_vectorize_texts",
+                        return_value=(vectors, "embeddings"),
+                    ),
+                    mock.patch.object(
+                        clustering,
+                        "_nearest_neighbor_pairs",
+                        return_value=[(0, 1, semantic_score)],
+                    ),
+                    mock.patch.object(
+                        clustering, "_lexical_similarity", return_value=lexical_score
+                    ),
+                ):
+                    groups = clustering.cluster_entries(entries, settings=settings)
+
+                self.assertEqual(groups, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

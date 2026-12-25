@@ -629,6 +629,131 @@ class TestBackpopulateDaily(unittest.TestCase):
         )
         self.assertEqual(rendered["2026-02-21"], ["Next Day Story"])
 
+    def test_backpopulate_daily_handles_empty_feed(self) -> None:
+        """An empty parsed feed writes no daily files."""
+        config = {
+            "feeds": [{"name": "Empty Outlet", "url": "https://example.com/rss"}],
+            "settings": {"user_agent": "offline-test-agent"},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch(
+                "rss_reader.feedparser.parse",
+                return_value=SimpleNamespace(entries=[]),
+            ) as mock_parse:
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 0)
+            self.assertEqual(list(output_dir.iterdir()), [])
+            mock_parse.assert_called_once_with(
+                "https://example.com/rss",
+                request_headers={"User-Agent": "offline-test-agent"},
+            )
+
+    def test_backpopulate_daily_skips_malformed_entry_fields(self) -> None:
+        """Entries without usable dates are skipped; malformed fields fall back."""
+        entries = [
+            {
+                "title": "Invalid Date",
+                "link": "https://example.com/invalid-date",
+                "published_parsed": "not a time tuple",
+            },
+            {
+                "title": "Fallback Date",
+                "link": "https://example.com/fallback-date",
+                "published_parsed": "not a time tuple",
+                "updated_parsed": dt.datetime(2026, 2, 23, 10, 0, 0).timetuple(),
+                "content": ["not a content mapping"],
+                "summary": "Fallback summary.",
+            },
+        ]
+        config = {
+            "feeds": [{"name": "Outlet", "url": "https://example.com/rss"}],
+            "settings": {},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch(
+                "rss_reader.feedparser.parse",
+                return_value=SimpleNamespace(entries=entries),
+            ):
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 1)
+            content = (output_dir / "daily-news-2026-02-23.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("Fallback Date", content)
+            self.assertIn("Fallback summary.", content)
+            self.assertNotIn("Invalid Date", content)
+
+    def test_backpopulate_daily_uses_fallback_for_missing_title(self) -> None:
+        """Entries without a title are rendered with the standard fallback."""
+        entry = {
+            "link": "https://example.com/no-title",
+            "summary": "Summary without a headline.",
+            "published_parsed": dt.datetime(2026, 2, 24, 10, 0, 0).timetuple(),
+        }
+        config = {
+            "feeds": [{"name": "Outlet", "url": "https://example.com/rss"}],
+            "settings": {},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch(
+                "rss_reader.feedparser.parse",
+                return_value=SimpleNamespace(entries=[entry]),
+            ):
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 1)
+            content = (output_dir / "daily-news-2026-02-24.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("## Untitled", content)
+            self.assertIn("Summary without a headline.", content)
+
+    def test_backpopulate_daily_keeps_duplicate_links(self) -> None:
+        """Distinct feed entries with the same link remain in the digest."""
+        published = dt.datetime(2026, 2, 25, 10, 0, 0).timetuple()
+        entries = [
+            {
+                "title": "First Headline",
+                "link": "https://example.com/duplicate",
+                "summary": "First summary.",
+                "published_parsed": published,
+            },
+            {
+                "title": "Second Headline",
+                "link": "https://example.com/duplicate",
+                "summary": "Second summary.",
+                "published_parsed": published,
+            },
+        ]
+        config = {
+            "feeds": [{"name": "Outlet", "url": "https://example.com/rss"}],
+            "settings": {},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            output_dir = Path(tmp_dir)
+            with patch(
+                "rss_reader.feedparser.parse",
+                return_value=SimpleNamespace(entries=entries),
+            ):
+                count = backpopulate_daily(config, output_dir, None, 2, 80)
+
+            self.assertEqual(count, 1)
+            content = (output_dir / "daily-news-2026-02-25.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("## First Headline", content)
+            self.assertIn("## Second Headline", content)
+            self.assertEqual(content.count("- Link: https://example.com/duplicate"), 2)
+
 
 class TestCliErrors(unittest.TestCase):
     """Tests for clean CLI failure handling in main."""

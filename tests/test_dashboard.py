@@ -3,6 +3,7 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 import dashboard
@@ -292,6 +293,81 @@ class TestDashboardGenerate(unittest.TestCase):
         self.assertIn("rgba", dashboard._sentiment_bg(0.8))
         self.assertIn("rgba", dashboard._sentiment_bg(-0.8))
         self.assertEqual(dashboard._sentiment_bg(0.0), "transparent")
+
+    def test_dashboard_edge_cases_and_helpers(self) -> None:
+        """Cover empty data, missing optional fields, and boundary values in dashboard helpers."""
+        # 1. _sparkline boundary values
+        self.assertIn("<svg", dashboard._sparkline([]))
+        self.assertIn("<svg", dashboard._sparkline([0, 0, 0]))
+        self.assertIn("<svg", dashboard._sparkline([10]))
+
+        # 2. _days_active boundary values (invalid ISO format dates)
+        class BadStory:
+            def __init__(self, first, last):
+                self._data = {"first_seen": first, "last_seen": last}
+
+            def __getitem__(self, key):
+                return self._data[key]
+
+        self.assertEqual(
+            dashboard._days_active(BadStory("not-a-date", "2026-03-27")), ""
+        )
+        self.assertEqual(dashboard._days_active(BadStory("2026-03-25", "")), "")
+
+        # 3. _velocity_badge boundary/unrecognized states
+        self.assertIn("cooling", dashboard._velocity_badge("cooling"))
+        self.assertIn("falling", dashboard._velocity_badge("falling"))
+        self.assertIn("new", dashboard._velocity_badge("new"))
+        self.assertEqual(dashboard._velocity_badge("unknown"), "")
+
+        # 4. _source_pills empty or missing sources
+        self.assertEqual(dashboard._source_pills([]), "")
+        pills_named = dashboard._source_pills(
+            ["CNN (Left)", "Fox News (Right)"], limit=1
+        )
+        self.assertIn("CNN", pills_named)
+        self.assertIn("+1 more", pills_named)
+
+        # 5. _sentiment_bg boundary values
+        self.assertEqual(dashboard._sentiment_bg(0.3), "rgba(34,197,94,0.12)")
+        self.assertEqual(dashboard._sentiment_bg(0.1), "rgba(34,197,94,0.06)")
+        self.assertEqual(dashboard._sentiment_bg(-0.3), "rgba(239,68,68,0.12)")
+        self.assertEqual(dashboard._sentiment_bg(-0.1), "rgba(239,68,68,0.06)")
+        self.assertEqual(dashboard._sentiment_bg(0.02), "transparent")
+
+        # 6. _framing_hl_list empty headlines
+        self.assertEqual(
+            dashboard._framing_hl_list([]), '<span class="empty">None</span>'
+        )
+
+        # 7. _sample_extreme helper
+        extreme_small = dashboard._sample_extreme([("CNN", "Title 1", 0.1)], 4)
+        self.assertEqual(len(extreme_small), 1)
+
+        # 8. _render_top_stories with empty list
+        self.assertIn(
+            "No active stories yet", dashboard._render_top_stories([], {}, {})
+        )
+
+        # 9. _render_silence_gaps empty
+        self.assertIn("No silence gaps detected", dashboard._render_silence_gaps([]))
+
+        # 10. _render_framing empty
+        self.assertIn("No framing divergences detected", dashboard._render_framing([]))
+
+        # 11. _render_heatmap empty
+        self.assertIn(
+            "No data yet", dashboard._render_heatmap([], {}, date(2026, 3, 27), 30)
+        )
+
+        # 12. _render_source_matrix empty
+        self.assertIn(
+            "Not enough data for source matrix",
+            dashboard._render_source_matrix([], {}, []),
+        )
+
+        # 13. _render_feed_health empty
+        self.assertIn("No feed health data", dashboard._render_feed_health([]))
 
 
 if __name__ == "__main__":

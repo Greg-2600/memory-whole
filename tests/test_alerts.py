@@ -323,3 +323,106 @@ class TestDisappearanceEvent:
         )
         assert e.story_id == 1
         assert e.peak_source_count == 5
+
+
+class TestAdditionalAlertCoverage:
+    def test_threshold_includes_exact_minimum(self):
+        conn = _setup_db()
+        exact = _insert_gone_story(conn, "exact", "Exact Threshold", peak=3)
+        _insert_gone_story(conn, "below", "Below Threshold", peak=2)
+        active = db.create_story(
+            conn,
+            slug="active",
+            title="Still Active",
+            first_seen="2025-01-01",
+            last_seen="2025-01-05",
+        )
+        conn.execute("UPDATE stories SET peak_source_count = 3 WHERE id = ?", (active,))
+        conn.commit()
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [event.story_id for event in events] == [exact]
+
+    def test_find_initializes_missing_alert_table(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        db.init_db(conn)
+
+        assert find_new_disappearances(conn) == []
+        table = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'alerted_stories'"
+        ).fetchone()
+        assert table is not None
+
+    def test_mark_alerted_empty_and_duplicate_ids(self):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "duplicate", "Duplicate", peak=4)
+
+        mark_alerted(conn, [])
+        mark_alerted(conn, [sid, sid])
+
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM alerted_stories WHERE story_id = ?", (sid,)
+        ).fetchone()["n"]
+        assert count == 1
+
+    @patch("alerts.send_ntfy")
+    @patch("alerts.send_webhook")
+    def test_enabled_run_with_no_events_does_not_send(self, mock_webhook, mock_ntfy):
+        conn = _setup_db()
+
+        result = run_alerts(
+            conn,
+            {
+                "alerts": {
+                    "enabled": True,
+                    "ntfy_topic": "test-topic",
+                    "webhook_url": "https://example.com/hook",
+                }
+            },
+        )
+
+        assert result == 0
+        mock_ntfy.assert_not_called()
+        mock_webhook.assert_not_called()
+
+    @patch("alerts.send_ntfy")
+    @patch("alerts.send_webhook")
+    def test_run_without_channels_marks_event_but_sends_nothing(
+        self, mock_webhook, mock_ntfy
+    ):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "no-channel", "No Channel", peak=5)
+
+        assert run_alerts(conn, {"alerts": {"enabled": True}}) == 0
+        mock_ntfy.assert_not_called()
+        mock_webhook.assert_not_called()
+        assert find_new_disappearances(conn) == []
+        row = conn.execute(
+            "SELECT story_id FROM alerted_stories WHERE story_id = ?", (sid,)
+        ).fetchone()
+        assert row is not None
+
+
+class TestAdditionalDeliveryBoundaries:
+    @patch("alerts.urllib.request.urlopen")
+    def test_ntfy_non_200_status_returns_false(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 201
+        mock_resp.__enter__ = lambda s: mock_resp
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_resp
+
+        assert send_ntfy("test-topic", "Title", "Body") is False
+
+    @patch("alerts.urllib.request.urlopen")
+    def test_webhook_299_status_is_success(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 299
+        mock_resp.__enter__ = lambda s: mock_resp
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        mock_urlopen.return_value = mock_resp
+
+        assert send_webhook("https://example.com/hook", {"key": "val"}) is True

@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/docker-ready-2496ed?logo=docker&logoColor=white" alt="Docker">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/feeds-27%20sources-orange" alt="Feeds">
-  <img src="https://img.shields.io/badge/tests-234%20passing-brightgreen?logo=pytest&logoColor=white" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-470%20passing-brightgreen?logo=pytest&logoColor=white" alt="Tests">
 </p>
 
 ---
@@ -188,6 +188,10 @@ python rss_reader.py --status
 | `--repair-sources` | Repair historical `"Unknown"` or digest-title headline sources using available Markdown digest files in the output directory |
 | `--dry-run` | With `--repair-sources`, report inspected/matched/updated/skipped counts without modifying the database |
 | `--status` | Print current DB stats and exit |
+| `--search` | Search stored stories and headlines in the database (read-only; no fetch, no tracking) and exit |
+| `--limit` | Maximum results per section for `--search` (default: 20; must be a positive integer) |
+| `--export-csv` | Export all stories to a CSV file and exit (default: `<output-dir>/stories.csv`); read-only, no fetch or DB writes |
+| `--story` | Print one stored story and its headlines by numeric ID or slug (read-only; no fetch, no tracking) |
 
 ### Repairing legacy source attribution
 
@@ -404,7 +408,7 @@ memory_whole/
 │   ├── container_cron      # Cron schedule (every 2 hours)
 │   ├── run.sh              # Helper for common operations
 │   └── ...
-├── tests/                  # 234 tests + 34 subtests (pytest)
+├── tests/                  # 470 tests + 169 subtests (pytest)
 │   ├── test_alerts.py
 │   ├── test_clustering.py
 │   ├── test_container_infra.py
@@ -437,7 +441,7 @@ python -m black .
 # Lint + static analysis
 python -m ruff check .
 
-# Test (234 tests + 34 subtests)
+# Test (470 tests + 169 subtests)
 python -m pytest tests/ -v
 ```
 

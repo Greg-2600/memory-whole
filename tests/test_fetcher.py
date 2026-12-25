@@ -340,6 +340,94 @@ class TestFetchAllFeeds(unittest.TestCase):
         self.assertGreaterEqual(health[0].fetch_time_ms, 0)
         conn.close()
 
+    @patch("fetcher.feedparser.parse")
+    def test_retries_empty_bozo_response_then_accepts_clean_empty_feed(
+        self, mock_parse: MagicMock
+    ) -> None:
+        bozo_result = MagicMock()
+        bozo_result.bozo = True
+        bozo_result.entries = []
+        bozo_result.get.return_value = "Malformed XML"
+
+        clean_result = MagicMock()
+        clean_result.bozo = False
+        clean_result.entries = []
+        mock_parse.side_effect = [bozo_result, clean_result]
+
+        conn = _make_conn()
+        config = {
+            "feeds": [{"name": "Empty Feed", "url": "http://example.com/rss"}],
+            "settings": {"fetch_max_attempts": 2, "fetch_backoff_seconds": 0},
+        }
+        count, health = fetcher.fetch_all_feeds(conn, config, max_items=10)
+
+        self.assertEqual(count, 0)
+        self.assertTrue(health[0].ok)
+        self.assertEqual(health[0].items_fetched, 0)
+        self.assertEqual(mock_parse.call_count, 2)
+        conn.close()
+
+    @patch("fetcher.feedparser.parse")
+    def test_entries_with_missing_and_malformed_optional_fields(
+        self, mock_parse: MagicMock
+    ) -> None:
+        mock_result = MagicMock()
+        mock_result.entries = [
+            {"link": "https://example.com/no-metadata"},
+            {
+                "link": "https://example.com/summary-fallback",
+                "title": "Summary fallback",
+                "content": ["not a mapping"],
+                "summary": "Fallback summary.",
+            },
+        ]
+        mock_result.bozo = False
+        mock_parse.return_value = mock_result
+
+        conn = _make_conn()
+        config = {
+            "feeds": [{"name": "Partial Feed", "url": "http://example.com/rss"}],
+            "settings": {},
+        }
+        count, health = fetcher.fetch_all_feeds(conn, config, max_items=10)
+
+        self.assertEqual(count, 2)
+        self.assertTrue(health[0].ok)
+        rows = conn.execute(
+            "SELECT url, title, published_at, summary FROM headlines ORDER BY url"
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            (rows[0]["title"], rows[0]["published_at"], rows[0]["summary"]),
+            ("Untitled", None, ""),
+        )
+        self.assertEqual(rows[1]["title"], "Summary fallback")
+        self.assertEqual(rows[1]["summary"], "Fallback summary.")
+        conn.close()
+
+    @patch("fetcher.time.sleep")
+    @patch("fetcher.feedparser.parse")
+    def test_timeout_records_failed_health_after_retries(
+        self, mock_parse: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        mock_parse.side_effect = TimeoutError("request timed out")
+        conn = _make_conn()
+        config = {
+            "feeds": [{"name": "Slow Feed", "url": "http://example.com/rss"}],
+            "settings": {"fetch_max_attempts": 2, "fetch_backoff_seconds": 1},
+        }
+
+        count, health = fetcher.fetch_all_feeds(conn, config, max_items=10)
+
+        self.assertEqual(count, 0)
+        self.assertEqual(len(health), 1)
+        self.assertFalse(health[0].ok)
+        self.assertIn("request timed out", health[0].error)
+        self.assertEqual(mock_parse.call_count, 2)
+        mock_sleep.assert_called_once_with(1)
+        self.assertEqual(db.headline_count(conn), 0)
+        conn.close()
+
 
 class TestValidateFeeds(unittest.TestCase):
     """Tests for feed configuration validation."""

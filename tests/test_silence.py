@@ -115,6 +115,68 @@ class TestSilenceDetection:
         )
         assert len(gaps) == 0
 
+    def test_min_sources_threshold_exactly_met(self):
+        """Exactly the required number of distinct sources is enough to flag silence."""
+        conn = _setup_db()
+        exact_sid = _insert_story(conn, "exact-left", "Exactly At Threshold")
+        _insert_headline(
+            conn, "http://a.com/1", "Story A", "CNN Top Stories", exact_sid
+        )
+        _insert_headline(
+            conn, "http://b.com/1", "Story B", "MSNBC Top Stories", exact_sid
+        )
+        _insert_headline(
+            conn, "http://a.com/2", "Story A2", "CNN Top Stories", exact_sid
+        )
+
+        db.refresh_story(conn, exact_sid)
+        conn.execute("UPDATE stories SET status = 'active' WHERE id = ?", (exact_sid,))
+        conn.commit()
+
+        gaps = detect_silence(
+            conn, min_sources_covering=2, lookback_days=30, reference_date="2025-01-15"
+        )
+
+        assert len(gaps) == 1
+        assert gaps[0].story_id == exact_sid
+        assert gaps[0].silent_side == "right"
+        assert set(gaps[0].left_sources) == {"CNN Top Stories", "MSNBC Top Stories"}
+
+    def test_missing_or_unknown_lean_sources_do_not_count_as_partisan_coverage(self):
+        """Unknown and absent source lean metadata must not create false gaps."""
+        conn = _setup_db()
+        known_sid = _insert_story(conn, "known-left", "Known Left Coverage")
+        _insert_headline(
+            conn, "http://known.com/1", "Known", "CNN Top Stories", known_sid
+        )
+        _insert_headline(
+            conn, "http://unknown.com/1", "Unknown", "Unmapped Local Outlet", known_sid
+        )
+
+        unknown_sid = _insert_story(conn, "unknown-only", "Unknown Lean Only")
+        _insert_headline(
+            conn,
+            "http://unknown.com/2",
+            "Unknown",
+            "Unmapped Regional Outlet",
+            unknown_sid,
+        )
+
+        no_source_sid = _insert_story(conn, "no-source", "No Source Metadata")
+        for sid in (known_sid, unknown_sid, no_source_sid):
+            db.refresh_story(conn, sid)
+            conn.execute("UPDATE stories SET status = 'active' WHERE id = ?", (sid,))
+        conn.commit()
+
+        gaps = detect_silence(
+            conn, min_sources_covering=1, lookback_days=30, reference_date="2025-01-15"
+        )
+
+        assert [gap.story_id for gap in gaps] == [known_sid]
+        assert gaps[0].left_sources == ["CNN Top Stories"]
+        assert gaps[0].right_sources == []
+        assert gaps[0].center_sources == ["Unmapped Local Outlet"]
+
     def test_center_only_no_gap(self):
         """Story covered only by center sources → no gap flagged."""
         conn = _setup_db()

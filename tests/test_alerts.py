@@ -5,6 +5,8 @@ import sqlite3
 import urllib.error
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import db
 from alerts import (
     DisappearanceEvent,
@@ -28,6 +30,19 @@ def _setup_db() -> sqlite3.Connection:
 def _insert_gone_story(conn, slug, title, peak=5):
     sid = db.create_story(
         conn, slug=slug, title=title, first_seen="2025-01-01", last_seen="2025-01-05"
+    )
+    conn.execute(
+        "UPDATE stories SET status = 'gone', peak_source_count = ? WHERE id = ?",
+        (peak, sid),
+    )
+    conn.commit()
+    return sid
+
+
+def _insert_gone_story_with_times(conn, slug, title, first_seen, last_seen, peak=5):
+    """Like ``_insert_gone_story`` but with caller-chosen timestamp strings."""
+    sid = db.create_story(
+        conn, slug=slug, title=title, first_seen=first_seen, last_seen=last_seen
     )
     conn.execute(
         "UPDATE stories SET status = 'gone', peak_source_count = ? WHERE id = ?",
@@ -426,3 +441,252 @@ class TestAdditionalDeliveryBoundaries:
         mock_urlopen.return_value = mock_resp
 
         assert send_webhook("https://example.com/hook", {"key": "val"}) is True
+
+
+class TestThresholdBoundaries:
+    """min_peak_sources boundary values and status filtering."""
+
+    def test_zero_threshold_includes_every_gone_story(self):
+        conn = _setup_db()
+        zero = _insert_gone_story(conn, "zero-peak", "Zero Peak", peak=0)
+        one = _insert_gone_story(conn, "one-peak", "One Peak", peak=1)
+        five = _insert_gone_story(conn, "five-peak", "Five Peak", peak=5)
+
+        events = find_new_disappearances(conn, min_peak_sources=0)
+
+        assert {e.story_id for e in events} == {zero, one, five}
+
+    def test_negative_threshold_still_includes_all_gone_stories(self):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "neg-threshold", "Negative Threshold", peak=1)
+
+        events = find_new_disappearances(conn, min_peak_sources=-5)
+
+        assert [e.story_id for e in events] == [sid]
+
+    def test_peak_zero_is_excluded_when_threshold_is_one(self):
+        conn = _setup_db()
+        _insert_gone_story(conn, "zero-peak", "Zero Peak", peak=0)
+
+        assert find_new_disappearances(conn, min_peak_sources=1) == []
+
+    def test_threshold_above_every_peak_returns_nothing(self):
+        conn = _setup_db()
+        _insert_gone_story(conn, "small-peak", "Small Peak", peak=2)
+
+        assert find_new_disappearances(conn, min_peak_sources=3) == []
+
+    def test_only_gone_stories_alert_even_above_threshold(self):
+        conn = _setup_db()
+        gone = _insert_gone_story(conn, "gone-story", "Gone Story", peak=9)
+        fading = db.create_story(
+            conn,
+            slug="fading-story",
+            title="Fading Story",
+            first_seen="2025-01-01",
+            last_seen="2025-01-05",
+        )
+        conn.execute(
+            "UPDATE stories SET status = 'fading', peak_source_count = 9"
+            " WHERE id = ?",
+            (fading,),
+        )
+        conn.commit()
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [e.story_id for e in events] == [gone]
+
+    def test_events_sorted_by_peak_then_importance(self):
+        conn = _setup_db()
+        low = _insert_gone_story(conn, "low-importance", "Low Importance", peak=5)
+        conn.execute("UPDATE stories SET importance_score = 1.0 WHERE id = ?", (low,))
+        high = _insert_gone_story(conn, "high-importance", "High Importance", peak=5)
+        conn.execute("UPDATE stories SET importance_score = 9.0 WHERE id = ?", (high,))
+        top = _insert_gone_story(conn, "top-peak", "Top Peak", peak=7)
+        conn.execute("UPDATE stories SET importance_score = 0.5 WHERE id = ?", (top,))
+        conn.commit()
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [e.story_id for e in events] == [top, high, low]
+
+
+class TestEmptyFeedInputs:
+    """Alerts on empty databases and other empty-shaped feed inputs."""
+
+    @pytest.mark.parametrize("threshold", [-2, 0, 1, 3, 99])
+    def test_empty_db_returns_no_events_for_any_threshold(self, threshold):
+        conn = _setup_db()
+
+        assert find_new_disappearances(conn, min_peak_sources=threshold) == []
+
+    def test_db_with_only_live_stories_returns_no_events(self):
+        conn = _setup_db()
+        for slug, status in (("live-active", "active"), ("live-fading", "fading")):
+            sid = db.create_story(
+                conn,
+                slug=slug,
+                title=slug,
+                first_seen="2025-01-01",
+                last_seen="2025-01-05",
+            )
+            conn.execute(
+                "UPDATE stories SET status = ?, peak_source_count = 12 WHERE id = ?",
+                (status, sid),
+            )
+        conn.commit()
+
+        # Even a zero threshold must not resurrect stories that never went 'gone'.
+        assert find_new_disappearances(conn, min_peak_sources=0) == []
+
+    def test_story_with_empty_title_is_still_detected(self):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "untitled", "", peak=4)
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [e.story_id for e in events] == [sid]
+        assert events[0].title == ""
+
+    @patch("alerts.send_ntfy")
+    @patch("alerts.send_webhook")
+    def test_run_alerts_with_empty_feed_sends_nothing(self, mock_webhook, mock_ntfy):
+        conn = _setup_db()
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "webhook_url": "https://example.com/hook",
+                "min_peak_sources": 0,
+            }
+        }
+
+        assert run_alerts(conn, config) == 0
+        mock_ntfy.assert_not_called()
+        mock_webhook.assert_not_called()
+
+
+class TestDuplicateAlertSuppression:
+    """A story must never be alerted twice across runs or manual marks."""
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_later_run_alerts_only_newly_gone_stories(self, mock_ntfy):
+        conn = _setup_db()
+        _insert_gone_story(conn, "first-story", "First Story", peak=5)
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 3,
+            }
+        }
+
+        assert run_alerts(conn, config) == 1
+        _insert_gone_story(conn, "second-story", "Second Story", peak=6)
+
+        assert run_alerts(conn, config) == 1
+        assert mock_ntfy.call_count == 2
+        first_title = mock_ntfy.call_args_list[0][0][1]
+        second_title = mock_ntfy.call_args_list[1][0][1]
+        assert "First Story" in first_title
+        assert "Second Story" in second_title
+        assert "First Story" not in second_title
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_manually_marked_story_is_suppressed(self, mock_ntfy):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "suppressed", "Suppressed Story", peak=5)
+        mark_alerted(conn, [sid])
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 3,
+            }
+        }
+
+        assert run_alerts(conn, config) == 0
+        mock_ntfy.assert_not_called()
+
+    def test_reinitializing_alert_tables_keeps_state_without_duplicates(self):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "persist", "Persist Story", peak=4)
+        mark_alerted(conn, [sid])
+
+        init_alert_tables(conn)  # CREATE TABLE IF NOT EXISTS must be a no-op
+
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM alerted_stories WHERE story_id = ?", (sid,)
+        ).fetchone()["n"]
+        assert count == 1
+        assert find_new_disappearances(conn, min_peak_sources=3) == []
+
+
+class TestMissingOrMalformedTimestamps:
+    """first_seen/last_seen are free-form TEXT; alerts must not choke on them."""
+
+    def test_empty_timestamps_are_passed_through(self):
+        conn = _setup_db()
+        sid = _insert_gone_story_with_times(conn, "blank-times", "Blank Times", "", "")
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [e.story_id for e in events] == [sid]
+        assert events[0].first_seen == ""
+        assert events[0].last_seen == ""
+
+    def test_malformed_timestamps_are_passed_through(self):
+        conn = _setup_db()
+        sid = _insert_gone_story_with_times(
+            conn, "weird-times", "Weird Times", "not-a-date", "2025-99-99"
+        )
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [e.story_id for e in events] == [sid]
+        assert events[0].first_seen == "not-a-date"
+        assert events[0].last_seen == "2025-99-99"
+
+    def test_null_timestamp_is_rejected_by_schema(self):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "null-times", "Null Times", peak=4)
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE stories SET first_seen = NULL WHERE id = ?", (sid,))
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_alert_body_renders_with_empty_timestamps(self, mock_ntfy):
+        conn = _setup_db()
+        _insert_gone_story_with_times(conn, "blank-body", "Blank Body", "", "")
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 3,
+            }
+        }
+
+        assert run_alerts(conn, config) == 1
+        body = mock_ntfy.call_args[0][2]
+        assert "Peak: 5 sources" in body
+        assert "Active:  \u2192 " in body  # empty timestamps render without crashing
+        assert "Score: 0.0" in body
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_alert_body_renders_with_malformed_timestamps(self, mock_ntfy):
+        conn = _setup_db()
+        _insert_gone_story_with_times(
+            conn, "weird-body", "Weird Body", "not-a-date", "2025-99-99"
+        )
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 3,
+            }
+        }
+
+        assert run_alerts(conn, config) == 1
+        body = mock_ntfy.call_args[0][2]
+        assert "Active: not-a-date \u2192 2025-99-99" in body

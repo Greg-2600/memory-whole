@@ -3,6 +3,8 @@
 import datetime as dt
 from pathlib import Path
 
+import pytest
+
 import markdown_io
 import rss_reader
 
@@ -98,6 +100,52 @@ def test_markdown_for_feed_uses_updated_parsed_for_undated_entries() -> None:
     assert "Fresh text." in output
 
 
+def test_markdown_for_feed_round_trips_unicode_titles(tmp_path: Path) -> None:
+    """Emoji, CJK and accented titles survive the full write/read cycle."""
+    title = "Économie 🌍 — 日本語标题 — Ünïcödé"
+    entry = {
+        "title": title,
+        "link": "https://example.com/ünicode",
+        "summary": "<p>Résumé în unicode.</p>",
+        "published_parsed": dt.datetime(2026, 6, 5, 8, 30, 0).timetuple(),
+        "_feed_name": "Länsi-Uusi",
+    }
+
+    content = markdown_io.markdown_for_feed(
+        "Ünïcödé Feed", "https://example.com/rss", [entry]
+    )
+    digest = tmp_path / "daily-news-2026-06-05.md"
+    markdown_io.write_markdown(digest, content)
+
+    assert title in digest.read_text(encoding="utf-8")
+    assert markdown_io.load_entries_from_markdown(tmp_path) == [
+        {
+            "title": title,
+            "summary": "Résumé în unicode.",
+            "link": "https://example.com/ünicode",
+            "_feed_name": "Länsi-Uusi",
+            "published_parsed": (2026, 6, 5, 8, 30, 0, 0, 0, 0),
+        }
+    ]
+
+
+def test_markdown_for_feed_renders_unknown_for_invalid_parsed_dates() -> None:
+    """Out-of-range or non-timestamp values fall back to `Unknown`."""
+    out_of_range = markdown_io.markdown_for_feed(
+        "Feed",
+        "https://example.com/rss",
+        [{"title": "Bad Date", "published_parsed": (2026, 13, 45, 99, 99, 99)}],
+    )
+    assert "- Published: Unknown" in out_of_range
+
+    wrong_type = markdown_io.markdown_for_feed(
+        "Feed",
+        "https://example.com/rss",
+        [{"title": "Wrong Type", "published_parsed": "not-a-timestamp"}],
+    )
+    assert "- Published: Unknown" in wrong_type
+
+
 def test_round_trip_drops_unsafe_links_and_missing_metadata(tmp_path: Path) -> None:
     """Unsafe links are stripped on write and missing metadata stays absent."""
     entries = [
@@ -143,6 +191,26 @@ def test_empty_digest_round_trip_yields_no_entries(tmp_path: Path) -> None:
     assert markdown_io.load_entries_from_markdown(tmp_path) == []
 
 
+def test_iter_entries_handles_empty_and_whitespace_only_files(tmp_path: Path) -> None:
+    """Zero-byte and whitespace-only digests parse into no entries."""
+    (tmp_path / "daily-news-2026-06-01.md").write_text("", encoding="utf-8")
+    (tmp_path / "daily-news-2026-06-02.md").write_text(
+        "\n\n   \n\t\n", encoding="utf-8"
+    )
+
+    assert markdown_io.load_entries_from_markdown(tmp_path) == []
+
+
+def test_write_markdown_with_blank_content_writes_parsable_file(tmp_path: Path) -> None:
+    """Blank content still round-trips to a file that yields no entries."""
+    target = tmp_path / "daily-news-2026-06-03.md"
+
+    markdown_io.write_markdown(target, "   \n  ")
+
+    assert target.read_text(encoding="utf-8") == "\n"
+    assert markdown_io.load_entries_from_markdown(tmp_path) == []
+
+
 def test_parse_markdown_section_ignores_malformed_and_missing_metadata() -> None:
     entry = markdown_io._parse_markdown_section(
         [
@@ -180,6 +248,34 @@ def test_parse_markdown_section_ignores_empty_metadata_and_bad_dates() -> None:
             "- Published: 2026-02-30 12:00:00 UTC",
             "- Source: ",
             "- Link:   ",
+            "",
+            "Body.",
+        ]
+    )
+
+    assert entry == {"title": "Title", "summary": "Body."}
+
+
+@pytest.mark.parametrize(
+    "published_value",
+    [
+        "",  # Empty value after the label.
+        "2026-02-18T12:00:00Z",  # ISO 8601 without spaces or UTC suffix.
+        "2026-02-18 12:00:00",  # Missing UTC suffix.
+        "2026-02-18 12:00:00 UTC extra",  # Trailing junk after the suffix.
+        "18/02/2026",  # Day-first numeric format.
+        "Feb 18 2026",  # Month-name format.
+        "2026-13-45 99:99:99 UTC",  # Out-of-range components.
+    ],
+)
+def test_parse_markdown_section_drops_malformed_published_values(
+    published_value: str,
+) -> None:
+    """Only exact `YYYY-MM-DD HH:MM:SS UTC` values produce a parsed date."""
+    entry = markdown_io._parse_markdown_section(
+        [
+            "Title",
+            f"- Published: {published_value}",
             "",
             "Body.",
         ]
@@ -311,6 +407,76 @@ def test_iter_entries_handles_missing_header_and_empty_titles(
     assert entries == [
         {"title": "", "summary": "Orphan body."},
         {"title": "Direct Story", "summary": "Body."},
+    ]
+
+
+def test_iter_entries_ignores_yaml_frontmatter_and_spaceless_headings(
+    tmp_path: Path,
+) -> None:
+    """`---` delimiters and `##` without a space are not section markers."""
+    (tmp_path / "yaml-frontmatter.md").write_text(
+        "---\ntitle: Ignored\nsource: Example\n---\n\nJust prose.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "spaceless-heading.md").write_text(
+        "##NoSpace\n\nBody.\n", encoding="utf-8"
+    )
+
+    assert markdown_io.load_entries_from_markdown(tmp_path) == []
+
+
+def test_iter_entries_parses_unicode_titles_and_sources(tmp_path: Path) -> None:
+    """Non-ASCII titles and source names survive parsing untouched."""
+    (tmp_path / "daily-news-2026-06-04.md").write_text(
+        "## Économie 🌍 — 日本語标题\n\n"
+        "- Published: 2026-06-04 08:30:00 UTC\n"
+        "- Source: Länsi-Uusi\n"
+        "- Link: https://example.com/ünicode\n\n"
+        "Résumé în unicode.\n",
+        encoding="utf-8",
+    )
+
+    entries = markdown_io.load_entries_from_markdown(tmp_path)
+
+    assert entries == [
+        {
+            "title": "Économie 🌍 — 日本語标题",
+            "summary": "Résumé în unicode.",
+            "link": "https://example.com/ünicode",
+            "_feed_name": "Länsi-Uusi",
+            "published_parsed": (2026, 6, 4, 8, 30, 0, 0, 0, 0),
+        }
+    ]
+
+
+def test_iter_entries_keeps_only_valid_dates_among_malformed(tmp_path: Path) -> None:
+    """Sections with unparseable dates simply omit `published_parsed`."""
+    (tmp_path / "daily-news-2026-06-06.md").write_text(
+        "## Valid Date\n\n"
+        "- Published: 2026-06-06 10:00:00 UTC\n\n"
+        "Body.\n\n"
+        "## ISO Date\n\n"
+        "- Published: 2026-06-06T10:00:00Z\n\n"
+        "Body.\n\n"
+        "## Missing Zone\n\n"
+        "- Published: 2026-06-06 10:00:00\n\n"
+        "Body.\n\n"
+        "## No Date\n\n"
+        "Body.\n",
+        encoding="utf-8",
+    )
+
+    entries = markdown_io.load_entries_from_markdown(tmp_path)
+
+    assert entries == [
+        {
+            "title": "Valid Date",
+            "summary": "Body.",
+            "published_parsed": (2026, 6, 6, 10, 0, 0, 0, 0, 0),
+        },
+        {"title": "ISO Date", "summary": "Body."},
+        {"title": "Missing Zone", "summary": "Body."},
+        {"title": "No Date", "summary": "Body."},
     ]
 
 
@@ -545,6 +711,35 @@ def test_write_multi_source_md_defaults_sorting_and_link_only_items(
         "- [https://example.com/x](https://example.com/x) — Outlet A — 2026-02-18"
         in rendered
     )
+
+
+def test_write_multi_source_md_preserves_unicode_titles(tmp_path: Path) -> None:
+    """Unicode cluster and item titles are written as-is, escapes included."""
+    markdown_io.write_multi_source_md(
+        [
+            {
+                "rep_title": "Économie 🌍 — 日本語标题",
+                "score": 1.0,
+                "items": [
+                    {
+                        "title": "Ünïcödé [bracket] \\ item",
+                        "link": "https://example.com/ünicode",
+                        "feed": "Länsi-Uusi",
+                        "date": "2026-06-07",
+                    }
+                ],
+            }
+        ],
+        tmp_path,
+    )
+
+    rendered = (tmp_path / "multi_source_stories.md").read_text(encoding="utf-8")
+
+    assert "## Économie 🌍 — 日本語标题" in rendered
+    assert (
+        "- [Ünïcödé \\[bracket\\] \\\\ item](https://example.com/ünicode) "
+        "— Länsi-Uusi — 2026-06-07"
+    ) in rendered
 
 
 def test_rss_reader_reexports_moved_markdown_symbols() -> None:

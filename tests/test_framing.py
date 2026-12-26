@@ -578,3 +578,98 @@ def test_punctuation_only_titles_score_neutral_but_are_counted(conn):
     assert d.left_sentiment == 0.0
     assert d.right_sentiment > 0.5
     assert d.divergence > 0.5
+
+
+# ------------------------------------------------------------------
+# Edge cases: mixed case, repeated keyword matches, neutral/no-match
+# ------------------------------------------------------------------
+
+
+def test_mixed_case_keywords_score_like_lowercase():
+    """VADER case-folds tokens, so mixed-case keywords match lowercase."""
+    analyzer = framing._analyzer
+    assert analyzer.polarity_scores("GrEaT victory") == analyzer.polarity_scores(
+        "great victory"
+    )
+    assert analyzer.polarity_scores("tErRIBLE disaster") == analyzer.polarity_scores(
+        "terrible disaster"
+    )
+    # Case folding also holds when punctuation is mixed in.
+    assert analyzer.polarity_scores("GrEaT!!!") == analyzer.polarity_scores("great!!!")
+
+
+def test_mixed_case_headlines_drive_sentiment_divergence(conn):
+    """Mixed-case sentiment words are scored, producing divergence."""
+    sid = _add_story(conn, "Mixed Case Framing", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "GrEaT victory")
+    _add_headline(conn, sid, "FOX News Latest", "tErRIBLE disaster")
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == 1
+    assert d.right_headline_count == 1
+    assert d.left_sentiment > 0.6
+    assert d.right_sentiment < -0.7
+    assert d.divergence > 1.4
+
+
+def test_all_caps_amplification_only_when_some_words_capped():
+    """VADER boosts an ALL-CAPS keyword only when others are not capped."""
+    analyzer = framing._analyzer
+    plain = analyzer.polarity_scores("amazing victory")["compound"]
+    capped = analyzer.polarity_scores("AMAZING victory")["compound"]
+    # A single ALL-CAPS sentiment word is amplified while others are mixed.
+    assert capped > plain > 0
+    # When every word is ALL CAPS, no amplification is applied.
+    assert analyzer.polarity_scores("GREAT NEWS") == analyzer.polarity_scores(
+        "great news"
+    )
+
+
+def test_repeated_keyword_matches_accumulate_sentiment():
+    """Repeating a sentiment keyword increases the compound score."""
+    analyzer = framing._analyzer
+    one = analyzer.polarity_scores("good")["compound"]
+    two = analyzer.polarity_scores("good good")["compound"]
+    three = analyzer.polarity_scores("good good good")["compound"]
+    assert 0 < one < two < three <= 1
+
+    bad_one = analyzer.polarity_scores("terrible")["compound"]
+    bad_two = analyzer.polarity_scores("terrible terrible")["compound"]
+    assert -1 <= bad_two < bad_one < 0
+
+
+def test_repeated_keywords_in_one_headline_still_diverge(conn):
+    """A headline repeating sentiment keywords is scored, not deduplicated."""
+    sid = _add_story(conn, "Repeated Keywords", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "great great great victory")
+    _add_headline(conn, sid, "FOX News Latest", "terrible disaster")
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == 1
+    assert d.right_headline_count == 1
+    # Repeated keywords push the left score higher than a single "great".
+    assert d.left_sentiment > 0.9
+    assert d.right_sentiment < -0.7
+    assert d.divergence > 1.7
+
+
+def test_keyword_free_titles_score_exactly_neutral(conn):
+    """Titles without sentiment keywords score exactly 0.0 and still count."""
+    sid = _add_story(conn, "Neutral Coverage", sources=2)
+    _add_headline(conn, sid, "CNN Top Stories", "Congress meets on Tuesday")
+    _add_headline(conn, sid, "FOX News Latest", "Committee agenda published Thursday")
+
+    results = analyze_framing(conn, min_sources=2, min_divergence=0.0)
+    assert len(results) == 1
+    d = results[0]
+    assert d.left_headline_count == 1
+    assert d.right_headline_count == 1
+    assert d.left_sentiment == 0.0
+    assert d.right_sentiment == 0.0
+    assert d.divergence == 0.0
+    # Zero divergence passes the 0.0 threshold but not any positive one.
+    assert analyze_framing(conn, min_sources=2, min_divergence=0.001) == []

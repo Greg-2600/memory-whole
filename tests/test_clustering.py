@@ -755,5 +755,213 @@ class TestClusteringEdgeCases(unittest.TestCase):
         self.assertEqual(groups, [[0, 1, 2]])
 
 
+class TestClusteringMissingMetadata(unittest.TestCase):
+    """Cover rows and entries without source attribution or timestamps."""
+
+    def test_headline_row_without_source_or_dates_defaults(self) -> None:
+        record = clustering._record_from_headline({"title": "Storm hits coast"})
+
+        self.assertEqual(record.title, "Storm hits coast")
+        self.assertEqual(record.source, "")
+        self.assertEqual(record.link, "")
+        self.assertIsNone(record.date)
+
+    def test_headline_row_missing_title_falls_back_to_untitled(self) -> None:
+        record = clustering._record_from_headline({"summary": "Only a summary"})
+
+        self.assertEqual(record.title, "Untitled")
+        self.assertEqual(record.normalized_title, "untitled")
+        self.assertEqual(record.text, "Untitled Only a summary")
+
+    def test_headline_source_falls_back_to_feed_column(self) -> None:
+        record = clustering._record_from_headline(
+            {"title": "Storm hits coast", "feed": "Legacy Feed"}
+        )
+
+        self.assertEqual(record.source, "Legacy Feed")
+
+    def test_headline_date_prefers_published_then_first_then_last_seen(self) -> None:
+        cases = [
+            (
+                {
+                    "published_at": "2024-05-17T00:00:00Z",
+                    "first_seen": "2024-05-18",
+                    "last_seen": "2024-05-19",
+                },
+                "2024-05-17T00:00:00Z",
+            ),
+            ({"first_seen": "2024-05-18", "last_seen": "2024-05-19"}, "2024-05-18"),
+            ({"last_seen": "2024-05-19"}, "2024-05-19"),
+            (
+                {"published_at": "  ", "first_seen": "", "last_seen": "2024-05-19"},
+                "2024-05-19",
+            ),
+            (
+                {"published_at": None, "first_seen": None, "last_seen": None},
+                None,
+            ),
+        ]
+
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                record = clustering._record_from_headline({"title": "T", **fields})
+                self.assertEqual(record.date, expected)
+
+    def test_entry_source_prefers_feed_name_then_url_then_source(self) -> None:
+        cases = [
+            (
+                {"_feed_name": "Primary", "_feed_url": "https://a", "source": "Other"},
+                "Primary",
+            ),
+            ({"_feed_url": "https://a", "source": "Other"}, "https://a"),
+            ({"source": "Other"}, "Other"),
+            ({}, ""),
+        ]
+
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                record = clustering._record_from_entry({"title": "T", **fields})
+                self.assertEqual(record.source, expected)
+
+    def test_entry_date_prefers_parsed_timestamps_then_date_string(self) -> None:
+        cases = [
+            (
+                {
+                    "published_parsed": (2024, 5, 17, 12, 0, 0, 0, 0, 0),
+                    "updated_parsed": (2024, 6, 1, 8, 30, 0, 0, 0, 0),
+                    "date": "2020-01-01",
+                },
+                "2024-05-17",
+            ),
+            ({"updated_parsed": (2024, 6, 1, 8, 30, 0, 0, 0, 0)}, "2024-06-01"),
+            (
+                {
+                    "published_parsed": (2024, 13, 45, 99, 99, 99, 0, 0, 0),
+                    "date": "2020-01-01",
+                },
+                "2020-01-01",
+            ),
+            ({"date": "2020-01-01T00:00:00Z"}, "2020-01-01T00:00:00Z"),
+            ({}, None),
+        ]
+
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                record = clustering._record_from_entry({"title": "T", **fields})
+                self.assertEqual(record.date, expected)
+
+    def test_entries_without_source_or_timestamps_still_cluster(self) -> None:
+        entries = [
+            {"title": "Storm hits coast", "summary": ""},
+            {"title": "Storm hits coast", "summary": ""},
+            {"title": "Markets rally after earnings", "summary": ""},
+        ]
+
+        with (
+            mock.patch.object(clustering, "_HAS_FAISS", False),
+            mock.patch.object(clustering, "_HAS_HDBSCAN", False),
+            mock.patch.object(clustering, "_HAS_RAPIDFUZZ", False),
+        ):
+            groups = clustering.cluster_entries(
+                entries, settings=clustering.ClusterSettings(use_embeddings=False)
+            )
+
+        # Source and dates play no part in grouping; identical titles still
+        # cluster through the TF-IDF fallback without any feed metadata.
+        self.assertEqual(groups, [[0, 1], [2]])
+
+
+class TestClusteringTieBreaking(unittest.TestCase):
+    """Cover deterministic output ordering and equal-score tie handling."""
+
+    def test_clusters_are_sorted_by_first_index(self) -> None:
+        entries = [
+            {"title": "Alpha story", "summary": ""},
+            {"title": "Storm hits coast", "summary": ""},
+            {"title": "Beta story", "summary": ""},
+            {"title": "Storm hits coast", "summary": ""},
+        ]
+        vectors = np.eye(4, dtype=np.float32)
+
+        with (
+            mock.patch.object(
+                clustering, "_vectorize_texts", return_value=(vectors, "tfidf")
+            ),
+            mock.patch.object(clustering, "_nearest_neighbor_pairs", return_value=[]),
+        ):
+            groups = clustering.cluster_entries(entries)
+
+        # Groups come back sorted by their first member index, with the
+        # merged duplicate component (1, 3) placed by that first member.
+        self.assertEqual(groups, [[0], [1, 3], [2]])
+
+    def test_equal_scores_produce_same_groups_in_any_pair_order(self) -> None:
+        entries = [
+            {"title": "First headline", "summary": ""},
+            {"title": "Second headline", "summary": ""},
+            {"title": "Third headline", "summary": ""},
+        ]
+        vectors = np.eye(3, dtype=np.float32)
+        tied_pairs = [(0, 1, 0.9), (1, 2, 0.9)]
+
+        # Tied similarity scores must not make the grouping depend on the
+        # order in which candidate pairs are processed.
+        for order in (tied_pairs, list(reversed(tied_pairs))):
+            with self.subTest(order=order):
+                with (
+                    mock.patch.object(
+                        clustering,
+                        "_vectorize_texts",
+                        return_value=(vectors, "tfidf"),
+                    ),
+                    mock.patch.object(
+                        clustering, "_nearest_neighbor_pairs", return_value=order
+                    ),
+                    mock.patch.object(
+                        clustering, "_lexical_similarity", return_value=100.0
+                    ),
+                ):
+                    groups = clustering.cluster_entries(entries)
+
+                self.assertEqual(groups, [[0, 1, 2]])
+
+    def test_all_noise_labels_keep_component_together(self) -> None:
+        groups = clustering._labels_to_groups(
+            [0, 1, 2], np.asarray([-1, -1, -1], dtype=int)
+        )
+
+        # When refinement marks every point as noise, the component is kept
+        # intact instead of being dropped.
+        self.assertEqual(groups, [[0, 1, 2]])
+
+    def test_mixed_noise_and_cluster_labels_split_component(self) -> None:
+        groups = clustering._labels_to_groups(
+            [0, 1, 2], np.asarray([0, -1, 0], dtype=int)
+        )
+
+        self.assertEqual(groups, [[0, 2], [1]])
+
+    def test_components_below_min_cluster_size_skip_refinement(self) -> None:
+        vectors = np.eye(2, dtype=np.float32)
+        settings = clustering.ClusterSettings(min_cluster_size=2)
+        hdbscan_cls = mock.Mock()
+        dbscan_cls = mock.Mock()
+
+        with (
+            mock.patch.object(clustering, "_HAS_HDBSCAN", True),
+            mock.patch.object(
+                clustering, "_hdbscan", SimpleNamespace(HDBSCAN=hdbscan_cls)
+            ),
+            mock.patch.object(clustering, "DBSCAN", dbscan_cls),
+        ):
+            groups = clustering._split_component([0, 1], vectors, "tfidf", settings)
+
+        # max(min_cluster_size + 1, 3) == 3, so a two-item component is
+        # returned as-is without invoking HDBSCAN or DBSCAN.
+        self.assertEqual(groups, [[0, 1]])
+        hdbscan_cls.assert_not_called()
+        dbscan_cls.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

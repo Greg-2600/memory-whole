@@ -186,7 +186,9 @@ class TestTrackerEdgeCases(unittest.TestCase):
         self.assertIsInstance(events, list)
         self.assertGreater(db.story_count(conn), 0)
 
-        story_row = conn.execute("SELECT representative_title, slug FROM stories").fetchone()
+        story_row = conn.execute(
+            "SELECT representative_title, slug FROM stories"
+        ).fetchone()
         self.assertIsNotNone(story_row)
         self.assertIsInstance(story_row["representative_title"], str)
         self.assertIsInstance(story_row["slug"], str)
@@ -213,7 +215,14 @@ class TestTrackerEdgeCases(unittest.TestCase):
         # Force a partial/corrupted story record (e.g. missing columns/constraints or malformed row state)
         conn.execute(
             "INSERT INTO stories (slug, representative_title, first_seen, last_seen, importance_score, status) VALUES (?, ?, ?, ?, ?, ?)",
-            ("ghost-story", "Ghost Representative Title", "2026-05-01", "2026-05-01", 1.0, "active"),
+            (
+                "ghost-story",
+                "Ghost Representative Title",
+                "2026-05-01",
+                "2026-05-01",
+                1.0,
+                "active",
+            ),
         )
         conn.commit()
 

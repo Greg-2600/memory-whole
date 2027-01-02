@@ -158,6 +158,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--export-json",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help=(
+            "Export all stories to a JSON file and exit without fetching or "
+            "writing (default path: <output-dir>/stories.json)"
+        ),
+    )
+    parser.add_argument(
         "--story",
         default=None,
         metavar="ID_OR_SLUG",
@@ -632,6 +642,16 @@ def main() -> None:  # pylint: disable=too-many-locals
             _export_stories_csv(db_path, export_path)
             return
 
+        # --export-json: read-only export of all stories (no fetch, no DB writes)
+        if getattr(args, "export_json", None) is not None:
+            export_path = (
+                Path(args.export_json)
+                if args.export_json
+                else output_dir / "stories.json"
+            )
+            _export_stories_json(db_path, export_path)
+            return
+
         # ------------------------------------------------------------------
         # Legacy code paths (backward compat)
         # ------------------------------------------------------------------
@@ -915,6 +935,34 @@ def _export_stories_csv(db_path: Path, csv_path: Path) -> int:
             writer.writerow({col: story[col] for col in _CSV_EXPORT_COLUMNS})
 
     print(f"Exported {len(stories)} stories to {csv_path}")
+    return len(stories)
+
+
+def _export_stories_json(db_path: Path, json_path: Path) -> int:
+    """Write all stories to a UTF-8 JSON file without modifying the database."""
+    if not db_path.exists():
+        _fail(
+            f"No database found at {db_path}; run the pipeline first "
+            "(e.g. `python rss_reader.py --dashboard-only`) before --export-json"
+        )
+
+    conn = db_mod.connect(db_path)
+    try:
+        stories = db_mod.get_all_stories(conn)
+    finally:
+        conn.close()
+
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    with json_path.open("w", encoding="utf-8") as file:
+        json.dump(
+            [{col: story[col] for col in _CSV_EXPORT_COLUMNS} for story in stories],
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
+        file.write("\n")
+
+    print(f"Exported {len(stories)} stories to {json_path}")
     return len(stories)
 
 

@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import urllib.error
+from datetime import timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -67,6 +68,38 @@ class TestFindDisappearances:
         assert len(events) == 1
         assert events[0].title == "Big Story"
 
+    def test_threshold_includes_exact_boundary_and_excludes_below(self):
+        conn = _setup_db()
+        _insert_gone_story(conn, "below", "Below", peak=2)
+        exact_id = _insert_gone_story(conn, "exact", "Exact", peak=3)
+        _insert_gone_story(conn, "above", "Above", peak=4)
+
+        events = find_new_disappearances(conn, min_peak_sources=3)
+
+        assert [(event.title, event.peak_source_count) for event in events] == [
+            ("Above", 4),
+            ("Exact", 3),
+        ]
+        assert exact_id in [event.story_id for event in events]
+
+    def test_events_have_stable_peak_then_importance_order(self):
+        conn = _setup_db()
+        first_id = _insert_gone_story(conn, "lower-score", "Lower Score", peak=5)
+        second_id = _insert_gone_story(conn, "higher-score", "Higher Score", peak=5)
+        third_id = _insert_gone_story(conn, "most-sources", "Most Sources", peak=6)
+        conn.execute(
+            "UPDATE stories SET importance_score = 1.0 WHERE id = ?", (first_id,)
+        )
+        conn.execute(
+            "UPDATE stories SET importance_score = 2.0 WHERE id = ?", (second_id,)
+        )
+        conn.commit()
+
+        expected_ids = [third_id, second_id, first_id]
+        for _ in range(2):
+            events = find_new_disappearances(conn, min_peak_sources=5)
+            assert [event.story_id for event in events] == expected_ids
+
     def test_does_not_realert(self):
         conn = _setup_db()
         sid = _insert_gone_story(conn, "repeat", "Repeat Story", peak=5)
@@ -100,6 +133,20 @@ class TestMarkAlerted:
             "SELECT COUNT(*) AS n FROM alerted_stories WHERE story_id = ?", (sid,)
         ).fetchone()["n"]
         assert count == 1
+
+    @patch("alerts.datetime")
+    def test_uses_utc_timestamp_from_clock(self, mock_datetime):
+        conn = _setup_db()
+        sid = _insert_gone_story(conn, "clock", "Clock", peak=4)
+        mock_datetime.now.return_value.strftime.return_value = "2025-02-03 04:05:06"
+
+        mark_alerted(conn, [sid])
+
+        row = conn.execute(
+            "SELECT alerted_at FROM alerted_stories WHERE story_id = ?", (sid,)
+        ).fetchone()
+        assert row["alerted_at"] == "2025-02-03 04:05:06"
+        mock_datetime.now.assert_called_once_with(timezone.utc)
 
 
 class TestSendNtfy:
@@ -187,9 +234,8 @@ class TestSendWebhook:
             mock_resp.__exit__ = MagicMock(return_value=False)
             mock_urlopen.return_value = mock_resp
 
-            assert (
-                send_webhook("https://example.com/hook", {"key": "val"}) is False
-            ), f"expected status {status} to fail"
+            result = send_webhook("https://example.com/hook", {"key": "val"})
+            assert result is False, f"expected status {status} to fail"
         assert mock_urlopen.call_count == 3
 
     @patch(
@@ -211,6 +257,62 @@ class TestRunAlerts:
         conn = _setup_db()
         result = run_alerts(conn, {})
         assert result == 0
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_unicode_title_is_preserved_in_alert(self, mock_ntfy):
+        conn = _setup_db()
+        title = "Café — 日本のニュース 🌍"
+        _insert_gone_story(conn, "unicode", title, peak=4)
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 3,
+            }
+        }
+
+        assert run_alerts(conn, config) == 1
+
+        assert mock_ntfy.call_args[0][1] == f"Story Disappeared: {title}"
+
+    @patch("alerts.send_ntfy", return_value=True)
+    def test_generated_alerts_follow_query_order(self, mock_ntfy):
+        conn = _setup_db()
+        low_score_id = _insert_gone_story(conn, "low-score", "Low Score", peak=5)
+        high_score_id = _insert_gone_story(conn, "high-score", "High Score", peak=5)
+        most_sources_id = _insert_gone_story(
+            conn, "most-sources", "Most Sources", peak=6
+        )
+        conn.execute(
+            "UPDATE stories SET importance_score = 1.0 WHERE id = ?", (low_score_id,)
+        )
+        conn.execute(
+            "UPDATE stories SET importance_score = 2.0 WHERE id = ?", (high_score_id,)
+        )
+        conn.commit()
+        config = {
+            "alerts": {
+                "enabled": True,
+                "ntfy_topic": "test-topic",
+                "min_peak_sources": 5,
+            }
+        }
+
+        assert run_alerts(conn, config) == 3
+
+        titles = [call.args[1] for call in mock_ntfy.call_args_list]
+        assert titles == [
+            "Story Disappeared: Most Sources",
+            "Story Disappeared: High Score",
+            "Story Disappeared: Low Score",
+        ]
+        alerted_ids = [
+            row["story_id"]
+            for row in conn.execute(
+                "SELECT story_id FROM alerted_stories ORDER BY story_id"
+            ).fetchall()
+        ]
+        assert set(alerted_ids) == {low_score_id, high_score_id, most_sources_id}
 
     @patch("alerts.send_ntfy", return_value=True)
     def test_sends_alerts_on_disappearance(self, mock_ntfy):
@@ -487,8 +589,7 @@ class TestThresholdBoundaries:
             last_seen="2025-01-05",
         )
         conn.execute(
-            "UPDATE stories SET status = 'fading', peak_source_count = 9"
-            " WHERE id = ?",
+            "UPDATE stories SET status = 'fading', peak_source_count = 9 WHERE id = ?",
             (fading,),
         )
         conn.commit()

@@ -11,6 +11,7 @@ no SMTP/webhook calls, and the database is never written by the export.
 import contextlib
 import csv
 import io
+import json
 import sqlite3
 import sys
 
@@ -452,3 +453,57 @@ def test_story_without_headlines_exported_with_zero_counts(tmp_path, monkeypatch
     assert row["importance_score"] == "0.0"
     assert row["source_count"] == "0"
     assert row["mention_count"] == "0"
+
+
+def test_json_export_preserves_values_nulls_and_order(tmp_path, monkeypatch):
+    """JSON exports match CSV columns and story ordering, keeping native values."""
+    _seed_db(tmp_path / "output" / "memory_whole.db")
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-json")
+
+    target = tmp_path / "output" / "stories.json"
+    assert f"Exported 2 stories to {target}" in out
+    stories = json.loads(target.read_text(encoding="utf-8"))
+    assert [list(story) for story in stories] == [CSV_COLUMNS, CSV_COLUMNS]
+    assert [story["slug"] for story in stories] == ["big-story", "small-story"]
+    assert stories[0]["id"] == 1
+    assert stories[0]["importance_score"] == 12.5
+    assert stories[0]["peak_source_count"] == 3
+    assert stories[0]["source_count"] == 2
+    assert stories[1]["peak_date"] is None
+    assert stories[1]["importance_score"] == 4.0
+
+
+def test_json_export_empty_database(tmp_path, monkeypatch):
+    """An empty database produces an empty JSON array."""
+    (tmp_path / "output").mkdir(parents=True, exist_ok=True)
+    conn = db.connect(tmp_path / "output" / "memory_whole.db")
+    try:
+        db.init_db(conn)
+    finally:
+        conn.close()
+    out, _ = _run_cli(tmp_path, monkeypatch, "--export-json")
+
+    target = tmp_path / "output" / "stories.json"
+    assert f"Exported 0 stories to {target}" in out
+    assert json.loads(target.read_text(encoding="utf-8")) == []
+
+
+def test_json_export_preserves_unicode(tmp_path, monkeypatch):
+    """JSON output is UTF-8 and writes unicode titles without escaping."""
+    _seed_story_rows(
+        tmp_path / "output" / "memory_whole.db",
+        [
+            {
+                "slug": "unicode-story",
+                "representative_title": "Café — 東京 📰",
+                "first_seen": "2026-03-01",
+                "last_seen": "2026-03-01",
+            }
+        ],
+    )
+    _run_cli(tmp_path, monkeypatch, "--export-json")
+
+    target = tmp_path / "output" / "stories.json"
+    content = target.read_text(encoding="utf-8")
+    assert "Café — 東京 📰" in content
+    assert json.loads(content)[0]["representative_title"] == "Café — 東京 📰"
